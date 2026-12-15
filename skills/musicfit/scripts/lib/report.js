@@ -240,7 +240,7 @@ const sec = (t) => `${t.toFixed(2)} s`;
 
 function fitMarkdown(c, { trackName, head = 0 }) {
   const lines = [];
-  lines.push(`# ${trackName} fitted to ${sec(c.length)}`, "");
+  lines.push(`# ${md(trackName)} fitted to ${sec(c.length)}`, "");
   // The music dips under a voice, or under the video's own sound.
   const dips = Boolean(c.video && c.video.duck !== null && c.video.spans.length);
   const level = c.loudness && c.loudness.integrated !== null ? `, at ${c.loudness.integrated} LUFS${c.voice || dips ? " as a whole, dips included," : ""} with true peaks at ${c.loudness.truePeak} dBTP` : c.loudness ? ", silent" : "";
@@ -249,7 +249,7 @@ function fitMarkdown(c, { trackName, head = 0 }) {
     const v = c.video;
     const level = v.loudness.integrated !== null ? `, the whole at ${v.loudness.integrated} LUFS with true peaks at ${v.loudness.truePeak} dBTP after the AAC encoding` : "";
     const frames = v.steady ? `${v.frames} frames at ${v.fps} fps` : `${v.frames} frames, ${v.fps} fps on average`;
-    lines.push(`\`video.mp4\` is ${v.source} with ${underVideo(c)}: its picture as it was (${v.picture}, ${frames}, ${sec(v.length)})${level}.`, "");
+    lines.push(`\`video.mp4\` is ${md(v.source)} with ${underVideo(c)}: its picture as it was (${v.picture}, ${frames}, ${sec(v.length)})${level}.`, "");
   }
   if (c.tempo) {
     const meter = c.tempo.meter === 3 ? "three beats to a bar" : `${c.tempo.meter} beats to a bar`;
@@ -284,7 +284,7 @@ function fitMarkdown(c, { trackName, head = 0 }) {
   });
   const stretches = (n) => `${n} ${n === 1 ? "stretch" : "stretches"}`;
   if (c.voice || dips) {
-    const own = `${c.video ? c.video.source : ""}'s own sound plays`;
+    const own = `${c.video ? md(c.video.source) : ""}'s own sound plays`;
     let what;
     if (!dips) what = `${c.voice.duck} dB wherever the voice speaks (${stretches(c.voice.spans.length)})`;
     else if (!c.voice) what = `${c.video.duck} dB wherever ${own} (${stretches(c.video.spans.length)})`;
@@ -298,7 +298,7 @@ function fitMarkdown(c, { trackName, head = 0 }) {
     // does not dip is said to have stopped short of it.
     const short = !c.voice && !dips && c.loudness.integrated < c.loudness.target - 0.5;
     const how = c.loudness.limited ? `, with a limiter holding the true peaks at ${c.loudness.truePeak} dBTP` : " with one gain change";
-    const where = c.voice && dips ? ` where nobody speaks and ${c.video.source}'s own sound does not play` : c.voice ? " where nobody speaks" : dips ? ` where ${c.video.source}'s own sound does not play` : "";
+    const where = c.voice && dips ? ` where nobody speaks and ${md(c.video.source)}'s own sound does not play` : c.voice ? " where nobody speaks" : dips ? ` where ${md(c.video.source)}'s own sound does not play` : "";
     // Stopped for the peaks only when they are held there.
     if (short) lines.push(`${step}. Loudness raised toward ${c.loudness.target} LUFS but stopped at ${c.loudness.integrated} LUFS${how}${heldAtCeiling(c.loudness.truePeak) ? ": any louder and the peaks would pass -1 dBTP" : ""}.`);
     else lines.push(`${step}. Loudness set to ${c.loudness.target} LUFS${where}${how}.`);
@@ -309,18 +309,18 @@ function fitMarkdown(c, { trackName, head = 0 }) {
     const { target, integrated, truePeak } = c.video.loudness;
     const held = heldAtCeiling(truePeak);
     const level = integrated !== null && integrated < target - 0.5 ? `the whole raised toward ${target} LUFS but stopped at ${integrated} LUFS${held ? "" : ` with true peaks at ${truePeak} dBTP`}, measured after the AAC encoding${held ? ": any louder and its true peaks would pass -1 dBTP" : ""}` : `the whole set to ${target} LUFS, measured after the AAC encoding`;
-    lines.push(`${step}. ${c.video.source}'s picture copied packet for packet into \`video.mp4\`, with ${underVideo(c)}, ${level}.`);
+    lines.push(`${step}. ${md(c.video.source)}'s picture copied packet for packet into \`video.mp4\`, with ${underVideo(c)}, ${level}.`);
   }
   lines.push("");
 
   if (c.warnings.length) {
     lines.push("## Warnings", "");
-    for (const w of c.warnings) lines.push(`- ${w}`);
+    for (const w of c.warnings) lines.push(`- ${md(w)}`);
     lines.push("");
   }
 
   lines.push("## Using it", "");
-  if (c.video) lines.push(`\`video.mp4\` is ${c.video.source} with this sound under it, to watch and hand over as it is.`, "");
+  if (c.video) lines.push(`\`video.mp4\` is ${md(c.video.source)} with this sound under it, to watch and hand over as it is.`, "");
   lines.push(`\`cues.json\` has every beat and bar of \`fitted.wav\` as a frame at ${c.fps} fps (\`beats\`, \`bars\`), the frames of the hits (\`hits\`), the same in seconds under \`times\`, and the seams and the fade, for cutting the video on the music.`);
   return lines.join("\n") + "\n";
 }
@@ -397,7 +397,7 @@ function endText(c) {
 }
 
 function analysisMarkdown(c, { trackName }) {
-  const lines = [`# ${trackName}`, ""];
+  const lines = [`# ${md(trackName)}`, ""];
   if (c.tempo) lines.push(`${c.tempo.bpm} BPM with ${c.tempo.meter} beats to a bar${c.tempo.steady ? ", steady" : ", wandering a little"}. ${c.bars.length} bars over ${sec(c.length)}.`);
   else lines.push(`No steady beat over ${sec(c.length)}.`);
   if (c.source.drop !== null) lines.push(`The drop is at ${sec(c.source.drop)}${c.source.dropBar ? ` (bar ${c.source.dropBar})` : ""}. Other candidates: ${c.source.dropCandidates.filter((t) => t !== c.source.drop).map(sec).join(", ") || "none"}.`);
@@ -406,7 +406,7 @@ function analysisMarkdown(c, { trackName }) {
   lines.push("");
   if (c.warnings.length) {
     lines.push("## Warnings", "");
-    for (const w of c.warnings) lines.push(`- ${w}`);
+    for (const w of c.warnings) lines.push(`- ${md(w)}`);
     lines.push("");
   }
   lines.push("`cues.json` has every beat and bar of the track as a frame number, and in seconds under `times`. Fit the track with `--length`, and `--hit` to land the drop on a second.");
@@ -426,10 +426,28 @@ const ACTS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-
 const terminal = (text) => String(text).replace(ACTS, "?");
 const oneLine = (text) => terminal(text).replace(/\n/g, "?");
 
+// A name or a warning as FIT.md writes it in a heading, a sentence or a
+// list item (kit lessons 3.18): on one line, as the terminal shows it (see
+// oneLine), and with each character that would start Markdown of its own
+// escaped by a backslash: a backslash, a backtick, the brackets of a link
+// or an image, the angle brackets of HTML or an address, emphasis and
+// strikethrough, a heading, a table's cell and an entity, and where the
+// text starts, a hyphen, a plus or the dot or bracket after a number, which
+// would start a list. A track, a video or a folder named with a line break
+// and "## Next step" added a heading and a step of its own to FIT.md,
+// which assistants read. The kit's own words hold none of these, so its
+// warnings read as they did.
+const MARKDOWN = /[\\`*_[\]<>|#~&]/g;
+const md = (text) =>
+  oneLine(text)
+    .replace(MARKDOWN, "\\$&")
+    .replace(/^[-+]/, "\\$&")
+    .replace(/^(\d+)([.)])/, "$1\\$2");
+
 // JSON as stdout gets it: every character that acts on a terminal or hides
 // in text, which JSON.stringify writes as it is past C0, written as a \u
 // escape, as JSON's own rules allow, so the value reads back the same.
 const HIDES = /[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|\udb40[\udc00-\udc7f]/g;
 const toJson = (value, space) => JSON.stringify(value, null, space).replace(HIDES, (c) => Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
 
-module.exports = { cues, analysisCues, fitMarkdown, analysisMarkdown, underVideo, heldAtCeiling, terminal, oneLine, toJson };
+module.exports = { cues, analysisCues, fitMarkdown, analysisMarkdown, underVideo, heldAtCeiling, terminal, oneLine, toJson, md };

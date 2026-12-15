@@ -14,6 +14,9 @@ const { writeWav } = require("./synth");
 const { fixture, outDir, dir } = require("./helpers");
 const out = require("../skills/musicfit/scripts/lib/out");
 const { fit } = require("../skills/musicfit/scripts/lib/fit");
+// A note as FIT.md writes it: on one line, its Markdown escaped, as a
+// folder's path can hold a character Markdown reads.
+const { md } = require("../skills/musicfit/scripts/lib/report");
 
 const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
 const FIXTURES = path.join(__dirname, "fixtures");
@@ -771,13 +774,13 @@ test("a run that ends well names the earlier run's files it removed: an analysis
   const note = `This run removed the earlier fit's fitted.wav, mix.wav and video.mp4 from ${folder}, as it writes none of them.`;
   said(read, note);
   assert.ok(JSON.parse(fs.readFileSync(path.join(folder, "cues.json"), "utf8")).warnings.includes(note));
-  assert.ok(fs.readFileSync(path.join(folder, "FIT.md"), "utf8").includes(`\n- ${note}\n`));
+  assert.ok(fs.readFileSync(path.join(folder, "FIT.md"), "utf8").includes(`\n- ${md(note)}\n`));
   assert.deepEqual(fs.readdirSync(folder).sort(), ["FIT.md", "cues.json", "seams.png"]);
   // A fit with the voice and no video: only video.mp4 goes, and in --json too.
   const fit = cli([file, "--length", "12", "--voice", fixture("voice").file, "--out", copy, "--json"]);
   assert.equal(fit.status, 0, fit.stderr);
   assert.ok(JSON.parse(fit.stdout).warnings.includes(`This run removed the earlier fit's video.mp4 from ${copy}, as it does not write one.`), fit.stdout);
-  assert.ok(fs.readFileSync(path.join(copy, "FIT.md"), "utf8").includes(`This run removed the earlier fit's video.mp4 from ${copy}`));
+  assert.ok(fs.readFileSync(path.join(copy, "FIT.md"), "utf8").includes(md(`This run removed the earlier fit's video.mp4 from ${copy}`)));
   // Then without the voice: mix.wav goes.
   said(cli([file, "--length", "12", "--out", copy]), `This run removed the earlier fit's mix.wav from ${copy}, as it does not write one.`);
   // A run that writes all the earlier run wrote removes nothing, and says nothing of it.
