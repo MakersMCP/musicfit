@@ -125,6 +125,15 @@ That covers Claude Code, Codex, Cursor and the other agents the [`skills`](https
 /plugin install musicfit@musicfit
 ```
 
+From a shell, Claude Code takes the same two steps, and so does Codex:
+
+```bash
+claude plugin marketplace add MakersMCP/musicfit
+claude plugin install musicfit@musicfit
+codex plugin marketplace add MakersMCP/musicfit
+codex plugin add musicfit@musicfit
+```
+
 In GitHub Copilot CLI it takes the same two steps:
 
 ```bash

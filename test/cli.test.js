@@ -23,6 +23,35 @@ test("the skill folder carries its own version, the same as the package's and ev
   assert.equal(version, require("../.claude-plugin/marketplace.json").plugins[0].version);
   assert.equal(version, require("../.codex-plugin/plugin.json").version);
   assert.equal(version, require("../plugin.json").version);
+  // Claude Code's own manifest, whose version wins over the marketplace
+  // entry's, and Gemini CLI's extension manifest.
+  assert.equal(version, require("../.claude-plugin/plugin.json").version);
+  assert.equal(version, require("../gemini-extension.json").version);
+});
+
+test("Claude Code's plugin manifest and Gemini CLI's extension manifest name the plugin as the package and the marketplace entry do, with no component of their own, and publish.yml holds each manifest's version to the release's tag", () => {
+  const read = (file) => JSON.parse(fs.readFileSync(path.join(__dirname, "..", file), "utf8"));
+  const pkg = require("../package.json");
+  const entry = read(".claude-plugin/marketplace.json").plugins[0];
+  const manifest = read(".claude-plugin/plugin.json");
+  assert.deepEqual(Object.keys(manifest), ["name", "version", "description", "author", "homepage", "repository", "license", "keywords"]);
+  assert.deepEqual([manifest.name, manifest.description, manifest.license], [pkg.name, pkg.description, pkg.license]);
+  assert.equal(manifest.name, entry.name);
+  assert.deepEqual(manifest.author, { name: "Emin Budak", url: "https://eminbudak.com" });
+  assert.deepEqual([manifest.homepage, manifest.repository], [entry.homepage, entry.repository]);
+  assert.deepEqual(manifest.keywords, read("plugin.json").keywords);
+  // The skill comes from the marketplace entry's skills, which Claude Code
+  // adds to a manifest that declares none; strict: false beside them is a
+  // conflict it refuses to load the plugin for.
+  assert.deepEqual(entry.skills, ["./skills/musicfit"]);
+  assert.equal("strict" in entry, false);
+  // Gemini CLI picks up the skills/ folder of an extension by itself.
+  const gemini = read("gemini-extension.json");
+  assert.deepEqual(gemini, { name: pkg.name, version: pkg.version, description: pkg.description });
+  assert.ok(fs.existsSync(path.join(__dirname, "..", "skills", "musicfit", "SKILL.md")));
+  const publish = fs.readFileSync(path.join(__dirname, "..", ".github", "workflows", "publish.yml"), "utf8");
+  assert.ok(publish.includes("for file in .claude-plugin/marketplace.json .claude-plugin/plugin.json .codex-plugin/plugin.json plugin.json gemini-extension.json; do"), "the manifests are checked against the tag");
+  assert.ok(publish.indexOf("Check the tag matches the version") < publish.indexOf("npm publish --provenance"), "the tag is checked before the publish");
 });
 
 test("the Agent Plugins manifest keeps to its closed schema", () => {
