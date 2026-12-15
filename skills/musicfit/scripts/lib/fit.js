@@ -8,7 +8,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { RATE, decode, encodeWav, measure, measureFile, ready } = require("./audio");
+const { RATE, decode, encodeWav, measure, measureFile, ready, quoted } = require("./audio");
 const { probe, fits, ownSound, pastEnd, encodeAac, mux, mark, fpsText, PAST } = require("./video");
 const { RATE: ANALYSIS_RATE } = require("./analyze");
 const { analyzeInThread } = require("./thread");
@@ -66,7 +66,9 @@ const outDir = (track, options) => options.out || (options.analyze ? `musicfit-$
 const seconds = (spans) => spans.reduce((sum, [from, to]) => sum + (to - from), 0);
 
 // A name like https://example.com/track.mp3. musicfit reads files, each by
-// its full path, so an address that is no file is refused before any work.
+// its full path, so an address that is no file is refused before any work,
+// the address quoted on one line and the way out in words: a file saved
+// from it, which no command typed with the address in it fetches here.
 const ADDRESS = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 // Every input is looked at before any work, and one that is not there, is
@@ -78,7 +80,7 @@ function files(track, options) {
   if (typeof track !== "string" || !track) throw new Error("Give one track, for example: musicfit track.mp3 --length 30");
   const inputs = [track, options.voice, options.video].filter((name) => name !== undefined && name !== null);
   for (const name of inputs) {
-    if (ADDRESS.test(name) && !fs.existsSync(name)) throw new Error(`Cannot read ${name}: musicfit reads files, not addresses, so download it first`);
+    if (ADDRESS.test(name) && !fs.existsSync(name)) throw new Error(`Cannot read ${quoted(name)}: musicfit reads files, not addresses, so give it the file saved from that address`);
   }
   const denied = (err) => err.code === "EACCES" || err.code === "EPERM";
   for (const name of inputs) {
@@ -140,7 +142,7 @@ async function readVideo(track, o) {
   if (adopted) o.fps = Number(picture.fps.toFixed(3));
   fits(picture, o.length, o.fps);
   if (adopted && !picture.constant) o.warnings.push(`${picture.name} has no steady frame rate, so the frames in cues.json count at its average, ${fpsText(o.fps)} fps.`);
-  if (!adopted && Math.abs(picture.fps - o.fps) > picture.fps * 0.0005) o.warnings.push(`${picture.name} runs at ${fpsText(picture.fps)} fps and --fps is ${fpsText(o.fps)}, so the frames in cues.json are not the video's: leave --fps out, or give --fps ${fpsText(picture.fps)}, to count them as the video does.`);
+  if (!adopted && Math.abs(picture.fps - o.fps) > picture.fps * 0.0005) o.warnings.push(`${quoted(picture.name)} runs at ${fpsText(picture.fps)} fps and --fps is ${fpsText(o.fps)}, so the frames in cues.json are not the video's: leave --fps out, or give --fps ${fpsText(picture.fps)}, to count them as the video does.`);
   // Only the picture and the new sound go into video.mp4.
   if (picture.subtitles) o.warnings.push(picture.subtitles === 1 ? `${picture.name} has a subtitle stream, which is not in video.mp4.` : `${picture.name} has ${picture.subtitles} subtitle streams, which are not in video.mp4.`);
 
@@ -157,10 +159,12 @@ async function readVideo(track, o) {
   }
   // A video musicfit made has a fitted track in its sound already, which
   // would play under the new one. The cues.json it came with, when it is
-  // beside it, names the video it was made from.
+  // beside it, names the video it was made from: the refusal says where,
+  // and quotes no name from a file anyone can write (kit lessons 3.25),
+  // where it offered that name to give as --video.
   if (picture.made && sound !== "drop" && sound !== "none") {
     const from = madeFrom(o.video);
-    throw new Error(`${picture.name} is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from${from ? ` (${from}, as the cues.json beside it says)` : ""}, or --video-sound drop to leave that sound out`);
+    throw new Error(`${quoted(picture.name)} is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from${from ? ", which the cues.json beside it names as its video.source" : ""}, or --video-sound drop to leave that sound out`);
   }
   const video = { picture, sound, same, own: null, spans: [] };
   if (sound === "drop" || sound === "none") return video;

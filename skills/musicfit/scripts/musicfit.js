@@ -3,9 +3,11 @@
 
 const fs = require("node:fs");
 const os = require("node:os");
+const path = require("node:path");
 const { fit, files, outDir } = require("./lib/fit");
-const { underVideo } = require("./lib/report");
+const { underVideo, oneLine, toJson } = require("./lib/report");
 const { probe, fpsText } = require("./lib/video");
+const { quoted } = require("./lib/audio");
 const { stopAll } = require("./lib/out");
 const version = require("./lib/version");
 
@@ -178,7 +180,7 @@ function check(options) {
 async function atVideoRate(options) {
   const picture = await probe(options.video);
   const names = Object.keys(options.frames).map((name) => `--${name}`);
-  if (!picture.constant) throw new Error(`${picture.name} has no steady frame rate, so a time in frames does not name one moment of it: give ${names.join(" and ")} in seconds, or give --fps`);
+  if (!picture.constant) throw new Error(`${quoted(picture.name)} has no steady frame rate, so a time in frames does not name one moment of it: give ${names.join(" and ")} in seconds, or give --fps`);
   options.fps = Number(fpsText(picture.fps));
   for (const [name, value] of Object.entries(options.frames)) options[name] = parseTime(`--${name}`, value, options.fps);
   delete options.frames;
@@ -206,8 +208,17 @@ function summary({ dir, cues: c }) {
     if (c.video) lines.push(`  Video   video.mp4 is ${c.video.source} with ${underVideo(c)}; ${c.video.loudness.integrated} LUFS, true peak ${c.video.loudness.truePeak} dBTP`);
   }
   for (const w of c.warnings) lines.push(`  Note    ${w}`);
-  lines.push("", `Read ${dir}/FIT.md for ${c.mode === "analysis" ? "the details" : "where to listen"}.`);
-  return lines.join("\n");
+  lines.push("", `Read ${readPath(path.join(dir, "FIT.md"))} for ${c.mode === "analysis" ? "the details" : "where to listen"}.`);
+  // Each line on one line, as it names files the user gave (see oneLine).
+  return lines.map(oneLine).join("\n");
+}
+
+// A file the summary says to read: by its whole path, or from the folder
+// the run was started in after ./ (or ../), as the run was given it or made
+// it, so no folder's name reads as an option or as words of the sentence.
+function readPath(file) {
+  const p = path.normalize(file);
+  return path.isAbsolute(p) || p === ".." || p.startsWith(`..${path.sep}`) ? p : `.${path.sep}${p}`;
 }
 
 // A run stopped with Ctrl-C or a signal stops its ffmpeg and removes what
@@ -246,8 +257,8 @@ function stopOnSignals(json) {
       const stopped = stopAll();
       for (const said of stopped.length || !pending ? stopped : [`${pending} is as it was`]) {
         const message = `stopped, so ${said}`;
-        if (json) say(1, JSON.stringify({ ok: false, error: message }) + "\n");
-        say(2, `musicfit: ${message}\n`);
+        if (json) say(1, toJson({ ok: false, error: message }) + "\n");
+        say(2, stated(message));
       }
       for (const name of SIGNALS) process.removeAllListeners(name);
       const code = 128 + os.constants.signals[signal];
@@ -264,20 +275,24 @@ function stopOnSignals(json) {
   }
 }
 
+// A message as stderr gets it, on one line after the kit's name (see
+// oneLine in report.js), as every line musicfit prints goes.
+const stated = (message) => `musicfit: ${oneLine(message)}\n`;
+
 async function main() {
   let options;
   try {
     options = parse(process.argv.slice(2));
   } catch (err) {
-    process.stderr.write(`musicfit: ${err.message}\n\n${USAGE}\n`);
+    process.stderr.write(`${stated(err.message)}\n${USAGE}\n`);
     process.exit(2);
   }
   if (options.help) return void process.stdout.write(`${USAGE}\n`);
   if (options.version) return void process.stdout.write(`${version}\n`);
   stopOnSignals(options.json);
   const fail = (message, code) => {
-    if (options.json) process.stdout.write(JSON.stringify({ ok: false, error: message }) + "\n");
-    process.stderr.write(`musicfit: ${message}\n${code === 2 ? `\n${USAGE}\n` : ""}`);
+    if (options.json) process.stdout.write(toJson({ ok: false, error: message }) + "\n");
+    process.stderr.write(`${stated(message)}${code === 2 ? `\n${USAGE}\n` : ""}`);
     process.exit(code);
   };
   if (options.frames) {
@@ -299,8 +314,8 @@ async function main() {
     }
   }
   try {
-    const result = await fit(options.track, { ...options, log: options.json ? () => {} : (line) => process.stderr.write(`${line}\n`) });
-    process.stdout.write(options.json ? JSON.stringify(result.cues, null, 2) + "\n" : summary(result) + "\n");
+    const result = await fit(options.track, { ...options, log: options.json ? () => {} : (line) => process.stderr.write(`${oneLine(line)}\n`) });
+    process.stdout.write(options.json ? toJson(result.cues, 2) + "\n" : summary(result) + "\n");
   } catch (err) {
     // When the whole process group is stopped, as with Ctrl-C, ffmpeg can
     // end before this process hears its own signal: an ffmpeg that a

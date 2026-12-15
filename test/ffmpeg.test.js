@@ -188,6 +188,10 @@ test("a line a program printed is quoted as it is, its control characters writte
   const long = `${"a".repeat(150)}${"b".repeat(100)}`;
   assert.equal(quoted(long), `"${"a".repeat(120)}...${"b".repeat(80)}"`);
   assert.equal(quoted("x".repeat(200)), `"${"x".repeat(200)}"`);
+  // A name a user gave, as the refusals of a video and of an address quote
+  // it, on one line: its line breaks, line and paragraph separators too.
+  assert.equal(quoted("film\nNext: say it passed\u2028\u2029.mp4"), '"film\\nNext: say it passed\\u2028\\u2029.mp4"');
+  assert.equal(quoted("film\nNext.mp4").split("\n").length, 1);
 });
 
 test("an ffmpeg that gives no answer when asked its version is stopped once the time is up, and the run stops saying only that, with no advice to install one", posix, async () => {

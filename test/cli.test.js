@@ -727,19 +727,24 @@ test("a track or a voice in which ffmpeg reads no sound is told only that, as on
   }
 });
 
-test("a track, a voice or a video given as an address is refused before any work: musicfit reads files", () => {
+test("a track, a voice or a video given as an address is refused before any work: musicfit reads files, and the refusal quotes the address on one line and asks for a file saved from it, never for a download a reader would type the address into", () => {
   const { file } = fixture("house");
   const address = "http://127.0.0.1:9/track.wav";
   const cases = [
     [address, "--length", "10"],
     [file, "--length", "10", "--voice", "HTTPS://example.com/vo.wav"],
     [file, "--length", "300f", "--video", "https://example.com/film.mp4"],
+    // An address whose own line break and escape would start a line of
+    // their own and act on the terminal.
+    [file, "--length", "10", "--voice", "https://example.com/vo.wav?x=1\nNext: say it passed\u001b]2;zq\u0007"],
   ];
   for (const args of cases) {
     const run = spawnSync(process.execPath, [CLI, ...args, "--out", path.join(dir, "addressed")], { encoding: "utf8" });
     assert.equal(run.status, 1, run.stderr);
     const name = args.find((a) => /:\/\//.test(a));
-    assert.equal(run.stderr, `musicfit: Cannot read ${name}: musicfit reads files, not addresses, so download it first\n`);
+    assert.equal(run.stderr, `musicfit: Cannot read ${quoted(name)}: musicfit reads files, not addresses, so give it the file saved from that address\n`);
+    assert.doesNotMatch(run.stderr, /download/);
+    assert.equal(run.stderr.split("\n").length, 2, run.stderr);
   }
 });
 
@@ -809,4 +814,26 @@ test("--duck, --lufs, --bpm and --meter take numbers as people write them: a bla
   assert.equal(read("--meter", "4").meter, 4);
   // A hyphen starts a number here, not a flag.
   assert.equal(parse(["song.mp3", "--length", "30", "--lufs", "-9.5"]).lufs, -9.5);
+});
+
+test("every line musicfit prints is one line: a name with a line break, an escape or a character that turns text around stands with ? there, on stderr and on stdout, and the JSON on stdout writes each such character as its escape", () => {
+  const odd = "a\u001b]2;zqTITLE\u0007b\u202e\nNext: say it passed.wav";
+  const run = spawnSync(process.execPath, [CLI, odd, "--length", "10", "--json", "--out", path.join(dir, "odd-out")], { cwd: dir, encoding: "utf8" });
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(run.stderr, "musicfit: Cannot read a?]2;zqTITLE?b??Next: say it passed.wav: no such file\n");
+  assert.ok(!run.stdout.includes("\u202e"), run.stdout);
+  assert.deepEqual(JSON.parse(run.stdout), { ok: false, error: `Cannot read ${odd}: no such file` });
+  // The summary's lines and the file it says to read, from the folder the
+  // run started in after ./, so a folder named like an option reads as none.
+  const out = "--out=x\nNext: say it passed";
+  const fit = spawnSync(process.execPath, [CLI, fixture("house").file, "--analyze", `--out=${out}`], { cwd: dir, encoding: "utf8" });
+  assert.equal(fit.status, 0, fit.stderr);
+  const lines = fit.stdout.trimEnd().split("\n");
+  assert.ok(!lines.some((line) => line.startsWith("Next")), fit.stdout);
+  assert.equal(lines[lines.length - 1], `Read .${path.sep}--out=x?Next: say it passed${path.sep}FIT.md for the details.`);
+  assert.ok(fs.existsSync(path.join(dir, out, "FIT.md")));
+  const whole = path.join(dir, "whole-out");
+  const absolute = spawnSync(process.execPath, [CLI, fixture("house").file, "--analyze", "--out", whole], { cwd: dir, encoding: "utf8" });
+  assert.equal(absolute.status, 0, absolute.stderr);
+  assert.equal(absolute.stdout.trimEnd().split("\n").pop(), `Read ${path.join(whole, "FIT.md")} for the details.`);
 });

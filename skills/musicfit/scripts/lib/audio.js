@@ -188,14 +188,18 @@ const PASSED = new Set(["ENOENT", "EACCES", "ENOTDIR", "ESTALE", "ENODEV", "ETIM
 // of memory, with its swap full, ffmpeg 4.4 took more than 30 seconds.
 const LIMIT = 120000;
 
-// A line a program printed, in quotes, as it printed it, with its control
-// characters written out, as \r or \x1b. A line longer than 200 characters
-// keeps its first 120 and its last 80, as its end most often says why.
+// A line a program printed, or a name a user gave, in quotes, as it is,
+// on one line: its control characters, line and paragraph separators and
+// the characters that turn text around or hide in it written out, as \n,
+// \x1b or \u202e (kit lessons 3.18). One longer than 200 characters keeps
+// its first 120 and its last 80, as the end of a line most often says why
+// and the end of a name holds its extension.
 function quoted(line) {
-  const chars = Array.from(line).map((c) => {
+  const chars = Array.from(String(line)).map((c) => {
     if (c === "\t") return "\\t";
     if (c === "\r") return "\\r";
-    if (!/[\p{Cc}\p{Cf}]/u.test(c)) return c;
+    if (c === "\n") return "\\n";
+    if (!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(c)) return c;
     const n = c.codePointAt(0);
     return n < 0x100 ? `\\x${n.toString(16).padStart(2, "0")}` : `\\u${n.toString(16).padStart(4, "0")}`;
   });

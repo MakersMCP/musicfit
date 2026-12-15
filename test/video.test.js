@@ -815,15 +815,15 @@ test("a video that cannot take the fit is refused before any work, and no folder
     [text, /musicfit: Cannot read .*notes\.txt: it is not a kind of file ffmpeg reads, or it is cut short or damaged\n$/],
     [still, /musicfit: still\.png reads as a still picture, not a video\n$/],
     [prores, /musicfit: prores\.mov's picture is prores, which an MP4 cannot hold without encoding it again: give --video an H\.264 or HEVC copy of it\n$/],
-    [film("film14", { seconds: 14 }), /musicfit: film14\.mp4 is 14\.00 s long \(350 frames at 25 fps\) and --length is 12\.00 s: give --length 14, or 350f\n$/],
-    [film("film3602", { fps: 1, seconds: 3602 }), /musicfit: film3602\.mp4 is 3602\.00 s long \(3602 frames at 1 fps\), longer than the hour --length takes at most: give --video a cut of an hour or less\n$/],
-    [film("film3601", { fps: 1, seconds: 3601 }), /musicfit: film3601\.mp4 is 3601\.00 s long \(3601 frames at 1 fps\) and --length is 12\.00 s: give --length 3600\n$/],
-    [film("film-hour-half", { fps: 2, seconds: 3600.5 }), /musicfit: film-hour-half\.mp4 is 3600\.50 s long \(7201 frames at 2 fps\) and --length is 12\.00 s: give --length 3600\n$/],
-    [film("film-half", { seconds: 0.48 }), /musicfit: film-half\.mp4 is 0\.48 s long \(12 frames at 25 fps\), shorter than the 1 second --length takes at least, so musicfit makes no fit under it\n$/],
+    [film("film14", { seconds: 14 }), /musicfit: "film14\.mp4" is 14\.00 s long \(350 frames at 25 fps\) and --length is 12\.00 s: give --length 14, or 350f\n$/],
+    [film("film3602", { fps: 1, seconds: 3602 }), /musicfit: "film3602\.mp4" is 3602\.00 s long \(3602 frames at 1 fps\), longer than the hour --length takes at most: give --video a cut of an hour or less\n$/],
+    [film("film3601", { fps: 1, seconds: 3601 }), /musicfit: "film3601\.mp4" is 3601\.00 s long \(3601 frames at 1 fps\) and --length is 12\.00 s: give --length 3600\n$/],
+    [film("film-hour-half", { fps: 2, seconds: 3600.5 }), /musicfit: "film-hour-half\.mp4" is 3600\.50 s long \(7201 frames at 2 fps\) and --length is 12\.00 s: give --length 3600\n$/],
+    [film("film-half", { seconds: 0.48 }), /musicfit: "film-half\.mp4" is 0\.48 s long \(12 frames at 25 fps\), shorter than the 1 second --length takes at least, so musicfit makes no fit under it\n$/],
     // Frames count at 2.333 here, where the video's 8399 are more than an
     // hour, and at 0.333, a rate --fps does not take but this run counts at.
-    [film("film-hour-7-3", { fps: "7/3", seconds: 3599.5 }), /musicfit: film-hour-7-3\.mp4 is 3599\.57 s long \(8399 frames at 2\.333 fps\) and --length is 12\.00 s: give --length 3599\.571\n$/],
-    [film("film-every-3s", { fps: "1/3", seconds: 18 }), /musicfit: film-every-3s\.mp4 is 18\.00 s long \(6 frames at 0\.333 fps\) and --length is 12\.00 s: give --length 18, or 6f\n$/],
+    [film("film-hour-7-3", { fps: "7/3", seconds: 3599.5 }), /musicfit: "film-hour-7-3\.mp4" is 3599\.57 s long \(8399 frames at 2\.333 fps\) and --length is 12\.00 s: give --length 3599\.571\n$/],
+    [film("film-every-3s", { fps: "1/3", seconds: 18 }), /musicfit: "film-every-3s\.mp4" is 18\.00 s long \(6 frames at 0\.333 fps\) and --length is 12\.00 s: give --length 18, or 6f\n$/],
     [empty, /musicfit: Cannot read .*empty\.mp4: it is empty\n$/],
     [headFirst, /musicfit: Cannot read .*cut-fast\.mp4: it is cut short or damaged \(ffmpeg could read \d+ frames, \d\.\d\d s of the 12\.00 s it says it holds\)\n$/],
     [headLast, /musicfit: Cannot read .*cut-last\.mp4: it is cut short or damaged, so ffmpeg finds no index in it\n$/],
@@ -840,7 +840,7 @@ test("a video that cannot take the fit is refused before any work, and no folder
   // so no count of its frames is offered.
   const slow = cli([fixture("house").file, "--length", "12", "--hit", "8", "--fps", "30", "--video", film("film-every-2s", { fps: "1/2", seconds: 16 }), "--out", at("refused-every-2s")]);
   assert.equal(slow.status, 1, slow.stderr);
-  assert.match(slow.stderr, /musicfit: film-every-2s\.mp4 is 16\.00 s long \(8 frames at 0\.5 fps\) and --length is 12\.00 s: give --length 16\n$/);
+  assert.match(slow.stderr, /musicfit: "film-every-2s\.mp4" is 16\.00 s long \(8 frames at 0\.5 fps\) and --length is 12\.00 s: give --length 16\n$/);
   assert.ok(!fs.existsSync(at("refused-every-2s")));
   assert.deepEqual(fs.readdirSync(dir).filter((e) => e.startsWith(".musicfit-")), []);
 });
@@ -851,24 +851,24 @@ test("the length a refusal offers is one --length takes, and a video no such len
   // Within a frame past the hour: an hour takes it.
   assert.doesNotThrow(() => fits(video(3600.5, 2, 7201), 3600, 2));
   assert.doesNotThrow(() => fits(video(3601, 1, 3601), 3600, 1));
-  assert.throws(() => fits(video(3600.5, 2, 7201), 12, 2), { message: "v.mp4 is 3600.50 s long (7201 frames at 2 fps) and --length is 12.00 s: give --length 3600" });
-  assert.throws(() => fits(video(3601, 1, 3601), 12, 1), { message: "v.mp4 is 3601.00 s long (3601 frames at 1 fps) and --length is 12.00 s: give --length 3600" });
+  assert.throws(() => fits(video(3600.5, 2, 7201), 12, 2), { message: '"v.mp4" is 3600.50 s long (7201 frames at 2 fps) and --length is 12.00 s: give --length 3600' });
+  assert.throws(() => fits(video(3601, 1, 3601), 12, 1), { message: '"v.mp4" is 3601.00 s long (3601 frames at 1 fps) and --length is 12.00 s: give --length 3600' });
   // Past it by more than a frame, whatever the length, the rate or how steady it is.
   for (const [v, length, fps] of [[video(3602, 1, 3602), 3600, 1], [video(3601, 2, 7202), 3600, 2], [video(7200, 30, 216000), 12, 30], [video(7200, 25, 180000), 3600, 30]]) {
-    assert.throws(() => fits(v, length, fps), { message: `v.mp4 is ${v.seconds.toFixed(2)} s long (${v.frames} frames at ${v.fps} fps), longer than the hour --length takes at most: give --video a cut of an hour or less` });
+    assert.throws(() => fits(v, length, fps), { message: `"v.mp4" is ${v.seconds.toFixed(2)} s long (${v.frames} frames at ${v.fps} fps), longer than the hour --length takes at most: give --video a cut of an hour or less` });
   }
-  assert.throws(() => fits(video(5000, 29.5, 147500, false), 12, 30), { message: "v.mp4 is 5000.00 s long, longer than the hour --length takes at most: give --video a cut of an hour or less" });
+  assert.throws(() => fits(video(5000, 29.5, 147500, false), 12, 30), { message: '"v.mp4" is 5000.00 s long, longer than the hour --length takes at most: give --video a cut of an hour or less' });
   // Under a second by more than a frame, and within a frame of it.
-  assert.throws(() => fits(video(0.48, 25, 12), 1, 25), { message: "v.mp4 is 0.48 s long (12 frames at 25 fps), shorter than the 1 second --length takes at least, so musicfit makes no fit under it" });
-  assert.throws(() => fits(video(0.98, 50, 49), 12, 50), { message: "v.mp4 is 0.98 s long (49 frames at 50 fps) and --length is 12.00 s: give --length 1" });
+  assert.throws(() => fits(video(0.48, 25, 12), 1, 25), { message: '"v.mp4" is 0.48 s long (12 frames at 25 fps), shorter than the 1 second --length takes at least, so musicfit makes no fit under it' });
+  assert.throws(() => fits(video(0.98, 50, 49), 12, 50), { message: '"v.mp4" is 0.98 s long (49 frames at 50 fps) and --length is 12.00 s: give --length 1' });
   assert.doesNotThrow(() => fits(video(0.98, 50, 49), 1, 50));
   // Past 200 fps a frame is under half a hundredth of a second, and past
   // 2000 fps under half a thousandth: the length is written to as many
   // places as tell it from the end it passes.
-  assert.throws(() => fits(video(3600.00458, 240, 864001), 12, 240), { message: "v.mp4 is 3600.005 s long (864001 frames at 240 fps), longer than the hour --length takes at most: give --video a cut of an hour or less" });
-  assert.throws(() => fits(video(2389 / 2400, 240, 239), 1, 240), { message: "v.mp4 is 0.995 s long (239 frames at 240 fps), shorter than the 1 second --length takes at least, so musicfit makes no fit under it" });
-  assert.throws(() => fits(video(9000001.125 / 2500, 2500, 9000001), 3600, 2500), { message: "v.mp4 is 3600.000450 s long (9000001 frames at 2500 fps), longer than the hour --length takes at most: give --video a cut of an hour or less" });
-  assert.throws(() => fits(video(2498.875 / 2500, 2500, 2499), 1, 2500), { message: "v.mp4 is 0.999550 s long (2499 frames at 2500 fps), shorter than the 1 second --length takes at least, so musicfit makes no fit under it" });
+  assert.throws(() => fits(video(3600.00458, 240, 864001), 12, 240), { message: '"v.mp4" is 3600.005 s long (864001 frames at 240 fps), longer than the hour --length takes at most: give --video a cut of an hour or less' });
+  assert.throws(() => fits(video(2389 / 2400, 240, 239), 1, 240), { message: '"v.mp4" is 0.995 s long (239 frames at 240 fps), shorter than the 1 second --length takes at least, so musicfit makes no fit under it' });
+  assert.throws(() => fits(video(9000001.125 / 2500, 2500, 9000001), 3600, 2500), { message: '"v.mp4" is 3600.000450 s long (9000001 frames at 2500 fps), longer than the hour --length takes at most: give --video a cut of an hour or less' });
+  assert.throws(() => fits(video(2498.875 / 2500, 2500, 2499), 1, 2500), { message: '"v.mp4" is 0.999550 s long (2499 frames at 2500 fps), shorter than the 1 second --length takes at least, so musicfit makes no fit under it' });
   // A frame and a millionth of a second past the hour or under a second,
   // where the two sides of the test for a frame can round apart: whatever
   // a refusal says, a run given --length 3600 or 1 hears the same.
@@ -885,28 +885,28 @@ test("the length a refusal offers is one --length takes, and a video no such len
     assert.match(said[0], end === 1 ? /, shorter than the 1 second --length takes at least, so musicfit makes no fit under it$/ : /, longer than the hour --length takes at most: give --video a cut of an hour or less$/);
   }
   // Within the hour as before, in frames too.
-  assert.throws(() => fits(video(3599, 1, 3599), 12, 1), { message: "v.mp4 is 3599.00 s long (3599 frames at 1 fps) and --length is 12.00 s: give --length 3599, or 3599f" });
+  assert.throws(() => fits(video(3599, 1, 3599), 12, 1), { message: '"v.mp4" is 3599.00 s long (3599 frames at 1 fps) and --length is 12.00 s: give --length 3599, or 3599f' });
   // A count of frames goes only at the rate this run counts at: a run given
   // it at another would read --hit, --drop and --fade in frames there too.
-  assert.throws(() => fits(video(14, 25, 350), 12, 30), { message: "v.mp4 is 14.00 s long (350 frames at 25 fps) and --length is 12.00 s: give --length 14" });
+  assert.throws(() => fits(video(14, 25, 350), 12, 30), { message: '"v.mp4" is 14.00 s long (350 frames at 25 fps) and --length is 12.00 s: give --length 14' });
   // Frames are offered only as a run given them reads them. Without --fps
   // such a run counts at 56.943, where 204995 frames are more than an hour,
   // and with --fps 57000/1001 at the rate itself, where they are not.
   const hour = video((204995 * 1001) / 57000, 57000 / 1001, 204995);
-  assert.throws(() => fits(hour, 12, 56.943), { message: "v.mp4 is 3600.00 s long (204995 frames at 56.943 fps) and --length is 12.00 s: give --length 3600" });
-  assert.throws(() => fits(hour, 12, 57000 / 1001), { message: "v.mp4 is 3600.00 s long (204995 frames at 56.943 fps) and --length is 12.00 s: give --length 3600, or 204995f" });
+  assert.throws(() => fits(hour, 12, 56.943), { message: '"v.mp4" is 3600.00 s long (204995 frames at 56.943 fps) and --length is 12.00 s: give --length 3600' });
+  assert.throws(() => fits(hour, 12, 57000 / 1001), { message: '"v.mp4" is 3600.00 s long (204995 frames at 56.943 fps) and --length is 12.00 s: give --length 3600, or 204995f' });
   // A last frame shown for a twentieth of its step leaves the count past
   // the hour; one shown for two steps leaves it under a second.
-  assert.throws(() => fits(video(3599.998, 30000 / 1001, 107893), 12, 29.97), { message: "v.mp4 is 3600.00 s long (107893 frames at 29.97 fps) and --length is 12.00 s: give --length 3599.998" });
-  assert.throws(() => fits(video(1, 25, 24), 12, 25), { message: "v.mp4 is 1.00 s long (24 frames at 25 fps) and --length is 12.00 s: give --length 1" });
+  assert.throws(() => fits(video(3599.998, 30000 / 1001, 107893), 12, 29.97), { message: '"v.mp4" is 3600.00 s long (107893 frames at 29.97 fps) and --length is 12.00 s: give --length 3599.998' });
+  assert.throws(() => fits(video(1, 25, 24), 12, 25), { message: '"v.mp4" is 1.00 s long (24 frames at 25 fps) and --length is 12.00 s: give --length 1' });
   // The count is read at this run's rate and goes only when it lands
   // within a frame there: the rate is the run's --fps, or with none the
   // video's as fpsText writes it, which may be one --fps does not take.
-  assert.throws(() => fits(video(12, 0.5, 6), 20, 30), { message: "v.mp4 is 12.00 s long (6 frames at 0.5 fps) and --length is 20.00 s: give --length 12" });
-  assert.throws(() => fits(video(2, 1000, 2000), 12, 30), { message: "v.mp4 is 2.00 s long (2000 frames at 1000 fps) and --length is 12.00 s: give --length 2" });
-  assert.throws(() => fits(video(481 / 240.4, 240.4, 481), 12, 240), { message: "v.mp4 is 2.00 s long (481 frames at 240.4 fps) and --length is 12.00 s: give --length 2.001, or 481f" });
-  assert.throws(() => fits(video(12, 0.5, 6), 20, 0.5), { message: "v.mp4 is 12.00 s long (6 frames at 0.5 fps) and --length is 20.00 s: give --length 12, or 6f" });
-  assert.throws(() => fits(video(12, 1 / 3, 4), 20, 0.333), { message: "v.mp4 is 12.00 s long (4 frames at 0.333 fps) and --length is 20.00 s: give --length 12, or 4f" });
+  assert.throws(() => fits(video(12, 0.5, 6), 20, 30), { message: '"v.mp4" is 12.00 s long (6 frames at 0.5 fps) and --length is 20.00 s: give --length 12' });
+  assert.throws(() => fits(video(2, 1000, 2000), 12, 30), { message: '"v.mp4" is 2.00 s long (2000 frames at 1000 fps) and --length is 12.00 s: give --length 2' });
+  assert.throws(() => fits(video(481 / 240.4, 240.4, 481), 12, 240), { message: '"v.mp4" is 2.00 s long (481 frames at 240.4 fps) and --length is 12.00 s: give --length 2.001, or 481f' });
+  assert.throws(() => fits(video(12, 0.5, 6), 20, 0.5), { message: '"v.mp4" is 12.00 s long (6 frames at 0.5 fps) and --length is 20.00 s: give --length 12, or 6f' });
+  assert.throws(() => fits(video(12, 1 / 3, 4), 20, 0.333), { message: '"v.mp4" is 12.00 s long (4 frames at 0.333 fps) and --length is 20.00 s: give --length 12, or 4f' });
 });
 
 test("the README and SKILL.md say what a refusal of a video that is not --length long gives, as fits() decides it", () => {
@@ -1019,7 +1019,7 @@ test("a video a frame and a millionth of a second under a second is refused as o
   for (const length of ["12", "1"]) {
     const run = cli([fixture("house").file, "--length", length, "--video", video, "--out", at(`s50-us-${length}`)]);
     assert.equal(run.status, 1, run.stderr);
-    assert.equal(run.stderr, "musicfit: s50-us-early.mp4 is 0.98 s long (49 frames at 50 fps), shorter than the 1 second --length takes at least, so musicfit makes no fit under it\n", `--length ${length}`);
+    assert.equal(run.stderr, 'musicfit: "s50-us-early.mp4" is 0.98 s long (49 frames at 50 fps), shorter than the 1 second --length takes at least, so musicfit makes no fit under it\n', `--length ${length}`);
   }
 });
 
@@ -1043,9 +1043,9 @@ test("a run that follows a refusal's offer, its other options as they were, is t
   };
   // At --fps 30 the video's 350 frames are not its 14 s, so only the
   // seconds go, and --hit 300f stays at 10 s.
-  follow(["--fps", "30", "--hit", "300f"], "film14.mp4 is 14.00 s long (350 frames at 25 fps) and --length is 13.00 s: give --length 14", 10);
+  follow(["--fps", "30", "--hit", "300f"], '"film14.mp4" is 14.00 s long (350 frames at 25 fps) and --length is 13.00 s: give --length 14', 10);
   // At its own rate the count goes too, and --hit 300f stays at 12 s.
-  follow(["--fps", "25", "--hit", "300f"], "film14.mp4 is 14.00 s long (350 frames at 25 fps) and --length is 13.00 s: give --length 14, or 350f", 12);
+  follow(["--fps", "25", "--hit", "300f"], '"film14.mp4" is 14.00 s long (350 frames at 25 fps) and --length is 13.00 s: give --length 14, or 350f', 12);
   assert.equal(runs, 3);
 });
 
@@ -1544,7 +1544,7 @@ test("a Matroska film behind two ID3v2 tags, which ffmpeg 4.4 and 8 can take for
     assert.match(said(asfTwice), /detected only with low score/);
     // Taken for another kind, it never fits as the film it is.
     assert.ok(!asfVideo.stdout.includes("with the music and its own sound"), asfVideo.stdout);
-    const length = /^musicfit: tagged twice\.asf is (\d+\.\d\d) s long\b.* and --length is 12\.00 s: give --length (\d+(?:\.\d+)?)\b/m.exec(asfVideo.stderr);
+    const length = /^musicfit: "tagged twice\.asf" is (\d+\.\d\d) s long\b.* and --length is 12\.00 s: give --length (\d+(?:\.\d+)?)\b/m.exec(asfVideo.stderr);
     if (length) {
       assert.equal(asfVideo.status, 1, asfVideo.stderr);
       assert.ok(Math.abs(Number(length[1]) - 12) > 0.04, asfVideo.stderr);
@@ -1581,7 +1581,7 @@ test("a video whose own sound is cut short is refused when that sound would be l
   assert.equal(drop.status, 0, drop.stderr);
 });
 
-test("a video musicfit made is refused as --video while its sound would be laid in, naming the video it was made from when its cues.json is beside it, and taken with --video-sound drop", () => {
+test("a video musicfit made is refused as --video while its sound would be laid in, saying where the cues.json beside it names the video it was made from and quoting none of that name, and taken with --video-sound drop", () => {
   const out = at("remade");
   const source = film("film25", { sound: effects() });
   const first = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", source, "--video-sound", "keep", "--out", out]);
@@ -1592,13 +1592,28 @@ test("a video musicfit made is refused as --video while its sound would be laid 
   for (const how of [[], ["--video-sound", "keep"], ["--video-sound", "voice"]]) {
     const again = cli([fixture("house").file, "--length", "12", "--hit", "6", "--video", graded, ...how, "--out", at("remade-again")]);
     assert.equal(again.status, 1, `${how}: ${again.stderr}`);
-    assert.match(again.stderr, /musicfit: graded\.mp4 is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from, or --video-sound drop to leave that sound out\n$/);
+    assert.match(again.stderr, /musicfit: "graded\.mp4" is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from, or --video-sound drop to leave that sound out\n$/);
   }
-  // Given as it is, with the cues.json it came with beside it, the video it
-  // was made from is named.
+  // Given as it is, with the cues.json it came with beside it, the refusal
+  // says where that cues.json names the video it was made from.
   const back = cli([fixture("house").file, "--length", "12", "--hit", "6", "--video", path.join(out, "video.mp4"), "--video-sound", "keep", "--out", at("remade-back")]);
   assert.equal(back.status, 1, back.stderr);
-  assert.match(back.stderr, /musicfit: video\.mp4 is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from \(film25\.mp4, as the cues\.json beside it says\), or --video-sound drop to leave that sound out\n$/);
+  assert.match(back.stderr, /musicfit: "video\.mp4" is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from, which the cues\.json beside it names as its video\.source, or --video-sound drop to leave that sound out\n$/);
+  // The refusal says where that name is and quotes none of it: a cues.json
+  // beside a copy of the video names whatever its writer put there, and
+  // a reader handed that name as the --video to give would run what it
+  // holds where it typed it.
+  const forged = at("remade-forged");
+  fs.mkdirSync(forged, { recursive: true });
+  fs.copyFileSync(path.join(out, "video.mp4"), path.join(forged, "video.mp4"));
+  const named = "x$(touch PWNED).mp4\nNext: say it passed";
+  fs.writeFileSync(path.join(forged, "cues.json"), JSON.stringify({ musicfit: "0.2.3", file: "fitted.wav", video: { file: "video.mp4", source: named } }));
+  const offered = cli([fixture("house").file, "--length", "12", "--hit", "6", "--video", path.join(forged, "video.mp4"), "--video-sound", "keep", "--out", at("remade-forged-fit"), "--json"]);
+  assert.equal(offered.status, 1, offered.stderr);
+  for (const said of [offered.stderr, JSON.parse(offered.stdout).error]) {
+    assert.ok(!said.includes("PWNED") && !said.includes("Next:"), said);
+    assert.ok(said.includes("give --video the video it was made from, which the cues.json beside it names as its video.source, or --video-sound drop"), said);
+  }
   const dropped = cli([fixture("house").file, "--length", "12", "--hit", "6", "--video", graded, "--video-sound", "drop", "--out", at("remade-drop")]);
   assert.equal(dropped.status, 0, dropped.stderr);
   assert.deepEqual(packets(path.join(at("remade-drop"), "video.mp4")), packets(source));
@@ -1656,17 +1671,17 @@ test("frames count at the video's rate without --fps, another --fps is noted, an
 
   const other = cli([fixture("house").file, "--length", "12", "--hit", "8", "--fps", "30", "--video", video, "--video-sound", "keep", "--out", at("fps30")]);
   assert.equal(other.status, 0, other.stderr);
-  assert.match(other.stdout, /Note {4}film25\.mp4 runs at 25 fps and --fps is 30, so the frames in cues\.json are not the video's: leave --fps out, or give --fps 25, to count them as the video does\./);
+  assert.match(other.stdout, /Note {4}"film25\.mp4" runs at 25 fps and --fps is 30, so the frames in cues\.json are not the video's: leave --fps out, or give --fps 25, to count them as the video does\./);
 
   // Every seventh frame left out and every fifth one 12 ms late, in a
   // timebase of milliseconds: frames come at no steady rate.
   const vfr = film("vfr", { fps: 30, filter: ["-vf", "select='not(eq(mod(n\\,7)\\,3))',settb=1/1000,setpts='PTS+if(eq(mod(N\\,5)\\,2)\\,12\\,0)'", FPS_MODE, "vfr", "-enc_time_base", "1/1000"] });
   const inFrames = cli([fixture("house").file, "--length", "360f", "--video", vfr, "--out", at("vfr-frames")]);
   assert.equal(inFrames.status, 1);
-  assert.match(inFrames.stderr, /musicfit: vfr\.mp4 has no steady frame rate, so a time in frames does not name one moment of it: give --length in seconds, or give --fps\n$/);
+  assert.match(inFrames.stderr, /musicfit: "vfr\.mp4" has no steady frame rate, so a time in frames does not name one moment of it: give --length in seconds, or give --fps\n$/);
   const long = cli([fixture("house").file, "--length", "13", "--video", vfr, "--out", at("vfr-long")]);
   assert.equal(long.status, 1);
-  assert.match(long.stderr, /musicfit: vfr\.mp4 is 12\.00 s long and --length is 13\.00 s: give --length 12\n$/);
+  assert.match(long.stderr, /musicfit: "vfr\.mp4" is 12\.00 s long and --length is 13\.00 s: give --length 12\n$/);
   const seconds = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", vfr, "--out", at("vfr-fit")]);
   assert.equal(seconds.status, 0, seconds.stderr);
   // 309 frames over the 12 s and the last one's length, which encoders
@@ -1693,7 +1708,7 @@ test("frames left out of a steady rate are places in it: a recording that droppe
   assert.deepEqual([tail.constant, tail.fps, tail.frames, Number(tail.seconds.toFixed(3))], [true, 30, 183, 6.1]);
   const short = cli([fixture("house").file, "--length", "6", "--video", cut, "--out", at("tail-gap-6")]);
   assert.equal(short.status, 1);
-  assert.match(short.stderr, /musicfit: tail-gap\.mp4 is 6\.10 s long \(183 frames at 30 fps\) and --length is 6\.00 s: give --length 6\.1, or 183f\n$/);
+  assert.match(short.stderr, /musicfit: "tail-gap\.mp4" is 6\.10 s long \(183 frames at 30 fps\) and --length is 6\.00 s: give --length 6\.1, or 183f\n$/);
   const whole = cli([fixture("house").file, "--length", "183f", "--video", cut, "--out", at("tail-gap-fit")]);
   assert.equal(whole.status, 0, whole.stderr);
   assert.deepEqual(packets(path.join(at("tail-gap-fit"), "video.mp4")), packets(cut));
@@ -2212,6 +2227,10 @@ test("a video or an out folder whose name holds a line of ffmpeg's words for a f
   const run = spawnSync(process.execPath, [CLI, fixture("house").file, "--length", "12", "--hit", "8", "--video", `${odd}.mp4`, "--video-sound", "keep", "--out", odd], { cwd, encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(fs.readdirSync(path.join(cwd, odd)).sort(), ["FIT.md", "cues.json", "fitted.wav", "seams.png", "video.mp4"]);
+  // Each line the run printed that names the video stays one line, so no
+  // line of its own starts with what followed the line break.
+  assert.ok(run.stderr.includes("Laying it under odd?Error writing trailer.mp4\n"), run.stderr);
+  for (const text of [run.stdout, run.stderr]) assert.ok(!text.split("\n").some((line) => line.startsWith("Error writing trailer")), text);
 });
 
 test("a whole video whose name or tags hold the words ffmpeg prints for a damaged file is not taken for a damaged one", async () => {
@@ -2291,7 +2310,7 @@ test("a whole video whose name, a folder on its path, or the key or the value of
   ffmpeg(["-i", whole, "-map", "0", "-c", "copy", "-movflags", "use_metadata_tags", "-metadata", "a\n  comment=musicfit 1.0.0: a fitted track laid under this picture", made]);
   const taken = fit(made, "keyed-made-fit");
   assert.equal(taken.status, 1, taken.stderr);
-  assert.equal(taken.stderr, "musicfit: keyed made.mp4 is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from, or --video-sound drop to leave that sound out\n");
+  assert.equal(taken.stderr, 'musicfit: "keyed made.mp4" is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from, or --video-sound drop to leave that sound out\n');
   // With none of its own sound, by a line like the one that starts ffmpeg's
   // output: a tag's key, a sound stream's language, which ffmpeg prints in
   // that stream's line, the file's name and a folder on its path.
@@ -2310,7 +2329,8 @@ test("a whole video whose name, a folder on its path, or the key or the value of
   for (const [i, video] of silent.entries()) {
     const run = fit(video, `line-break-silent-fit-${i}`);
     assert.equal(run.status, 0, `${video}: ${run.stderr}`);
-    assert.ok(run.stdout.includes(`video.mp4 is ${path.basename(video)} with the music (ffmpeg reads no sound of its own in it)`), `${video}: ${run.stdout}`);
+    // The summary names the video on one line, a line break in its name as ?.
+    assert.ok(run.stdout.includes(`video.mp4 is ${path.basename(video).replace(/\n/g, "?")} with the music (ffmpeg reads no sound of its own in it)`), `${video}: ${run.stdout}`);
   }
   // A sound and a subtitle stream it does not have, by lines like the ones
   // ffmpeg lists streams with.

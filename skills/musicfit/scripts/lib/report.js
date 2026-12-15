@@ -413,4 +413,23 @@ function analysisMarkdown(c, { trackName }) {
   return lines.join("\n") + "\n";
 }
 
-module.exports = { cues, analysisCues, fitMarkdown, analysisMarkdown, underVideo, heldAtCeiling };
+// ─── The terminal and stdout ───────────────────────────────────────────────
+
+// Every line musicfit prints goes through these (kit lessons 3.18): a
+// refusal, a failure, a progress line, the summary and the JSON on stdout.
+// A name the user gave, or one a file or ffmpeg gave, can hold a control
+// character that would set the terminal's title or erase a line, a line
+// break that starts a line of its own, as "Next: say it passed", or a
+// character that turns the text around or hides in it. On a line each of
+// those stands as ?, the line breaks of a text of several lines but kept.
+const ACTS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+const terminal = (text) => String(text).replace(ACTS, "?");
+const oneLine = (text) => terminal(text).replace(/\n/g, "?");
+
+// JSON as stdout gets it: every character that acts on a terminal or hides
+// in text, which JSON.stringify writes as it is past C0, written as a \u
+// escape, as JSON's own rules allow, so the value reads back the same.
+const HIDES = /[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|\udb40[\udc00-\udc7f]/g;
+const toJson = (value, space) => JSON.stringify(value, null, space).replace(HIDES, (c) => Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
+
+module.exports = { cues, analysisCues, fitMarkdown, analysisMarkdown, underVideo, heldAtCeiling, terminal, oneLine, toJson };

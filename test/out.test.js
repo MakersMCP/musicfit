@@ -1333,7 +1333,7 @@ test("a cues.json, a lock or the cues.json beside a video that is a pipe or a li
   mkfifo(path.join(fitted, "cues.json"));
   const again = await bounded([file, "--length", "12", "--video", path.join(fitted, "video.mp4"), "--video-sound", "keep", "--out", outDir("piped-beside-again")]);
   assert.equal(again.code, 1, `${again.signal} ${again.stderr}`);
-  assert.match(again.stderr, /musicfit: video\.mp4 is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from, or --video-sound drop to leave that sound out\n$/);
+  assert.match(again.stderr, /musicfit: "video\.mp4" is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from, or --video-sound drop to leave that sound out\n$/);
 });
 
 // A folder as musicfit 0.1 left it: its cues.json lists the files with no
@@ -1510,7 +1510,7 @@ test("a run killed in the moment it moved its files in is undone by the next run
   assert.equal(made.status, 0, made.stderr);
   const refused = cli([file, "--length", "12", "--video", film, "--out", folder]);
   assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /killed-mid-commit\.mp4 is 5\.00 s long/);
+  assert.match(refused.stderr, /"killed-mid-commit\.mp4" is 5\.00 s long/);
   assert.deepEqual(snapshot(folder), before);
   // The same state again, and a run that ends well.
   await cutShort(folder);

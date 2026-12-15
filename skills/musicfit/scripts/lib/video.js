@@ -13,7 +13,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { RATE, run, decode, gone, where, reason } = require("./audio");
+const { RATE, run, decode, gone, where, reason, quoted } = require("./audio");
 const { blocks } = require("./breathe");
 const { damaged, boxes, ownLines, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 
@@ -299,7 +299,8 @@ const LENGTH_MOST = 3600;
 // when `near` takes it, the very test a run given it meets, so that run
 // takes it. When neither is near, the video is more than a frame past the
 // hour or under a second, where no length --length takes comes within a
-// frame of it, and it is refused for that.
+// frame of it, and it is refused for that. The video is named in quotes,
+// on one line (see quoted() in audio.js), apart from the length to give.
 function fits(info, length, fps) {
   const frame = 1 / info.fps + 1e-6;
   const near = (seconds) => Math.abs(info.seconds - seconds) <= frame;
@@ -308,11 +309,11 @@ function fits(info, length, fps) {
   const give = Math.min(Math.max(info.seconds, LENGTH_LEAST), LENGTH_MOST);
   const offer = [num(give, 3), num(give, 6)].find((text) => near(Number(text)));
   if (offer === undefined) {
-    const long = `${info.name} is ${beyond(info.seconds, give)} s long${counted}`;
+    const long = `${quoted(info.name)} is ${beyond(info.seconds, give)} s long${counted}`;
     if (info.seconds > LENGTH_MOST) throw new Error(`${long}, longer than the hour --length takes at most: give --video a cut of an hour or less`);
     throw new Error(`${long}, shorter than the 1 second --length takes at least, so musicfit makes no fit under it`);
   }
-  throw new Error(`${info.name} is ${info.seconds.toFixed(2)} s long${counted} and --length is ${length.toFixed(2)} s: give --length ${offer}${inFrames(info, fps, near)}`);
+  throw new Error(`${quoted(info.name)} is ${info.seconds.toFixed(2)} s long${counted} and --length is ${length.toFixed(2)} s: give --length ${offer}${inFrames(info, fps, near)}`);
 }
 
 // The video's length beside the end of what --length takes that it is
