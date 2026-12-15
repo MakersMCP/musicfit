@@ -922,10 +922,13 @@ test("the canary of I9: fits and an analysis given through --params -, --params-
   fs.cpSync(path.join(__dirname, "..", "skills", "musicfit"), skill, { recursive: true });
   const script = path.join(skill, "scripts", "musicfit.js");
   const at = (name) => path.join(home, name);
+  // As SKILL.md has an assistant write them, from the folder the run starts
+  // in: names, not whole paths, so a kit that gave ffmpeg a name as it was
+  // given would put the canary on a command line in no path.
   const once = at("job-once.json");
-  fs.writeFileSync(once, JSON.stringify({ track, voice, ...numbers, end: "fade", meter: "4", out: at(`${canary} fit once`) }));
+  fs.writeFileSync(once, JSON.stringify({ track: path.basename(track), voice: path.basename(voice), ...numbers, end: "fade", meter: "4", out: `${canary} fit once` }));
   const kept = at("job-kept.json");
-  fs.writeFileSync(kept, JSON.stringify({ track, analyze: true, bpm: numbers.bpm, meter: "4", json: true }));
+  fs.writeFileSync(kept, JSON.stringify({ track: path.basename(track), analyze: true, bpm: numbers.bpm, meter: "4", json: true }));
   const spawns = at("canary-spawns.log");
   fs.writeFileSync(spawns, "");
   const preload = at("canary-spawns.js");
