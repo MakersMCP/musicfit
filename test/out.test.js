@@ -1069,6 +1069,33 @@ test("a stop while the run reads the video's frame rate, before it began, is sai
   assert.ok(!fs.existsSync(folder));
 });
 
+test("a stop names the folder it left as it was on one line, a line break, an escape, a bell and a character that turns text around in its name as ? on stderr and as escapes in its JSON", posix, async () => {
+  const film = path.join(dir, "rate-film-named.mp4");
+  const made = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-c:v", "mpeg4", film], { encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const odd = [0x202e, 0x1b, 0x07, 0x0a].map((n) => String.fromCodePoint(n));
+  const folder = path.join(dir, `stopped ${odd[0]}${odd[1]}]2;t${odd[2]}${odd[3]}Next: say it passed`);
+  const mark = path.join(dir, `rate-named-${process.hrtime.bigint()}`);
+  const child = spawn(process.execPath, [CLI, fixture("house").file, "--length", "300f", "--hit", "200f", "--video", film, "--out", folder, "--json"], { env: { ...process.env, FFMPEG_PATH: path.join(FIXTURES, "slowprobe", "ffmpeg"), MUSICFIT_TEST_MARK: mark } });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (d) => (stdout += d));
+  child.stderr.on("data", (d) => (stderr += d));
+  const ended = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+  for (let i = 0; i < 3000 && !fs.existsSync(mark); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(fs.existsSync(mark), "the video was never read");
+  child.kill("SIGTERM");
+  const end = await ended;
+  assert.equal(end.signal, "SIGTERM", `${end.code} ${stderr}`);
+  const oneLine = (text) => [...text].map((ch) => (odd.includes(ch) ? "?" : ch)).join("");
+  assert.equal(stderr, `musicfit: stopped, so ${oneLine(folder)} is as it was\n`);
+  // One line of JSON, its own line feed the only one.
+  assert.ok(stdout.endsWith("}\n"), stdout);
+  assert.ok(![...stdout.slice(0, -1)].some((ch) => odd.includes(ch)), stdout);
+  assert.deepEqual(JSON.parse(stdout), { ok: false, error: `stopped, so ${folder} is as it was` });
+  assert.ok(!fs.existsSync(folder));
+});
+
 test("a stop while the run reads the video's frame rate, whose ffmpeg ended a moment before it, is told as a stop too", posix, async () => {
   const film = path.join(dir, "rate-film-dies.mp4");
   const made = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-c:v", "mpeg4", film], { encoding: "utf8" });

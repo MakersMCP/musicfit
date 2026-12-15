@@ -930,6 +930,17 @@ test("a path past 4096 bytes names no file and is refused with exit 2 before any
   assert.ok(run.stderr.startsWith(`musicfit: --out takes a path, and was given 4097 bytes, longer than any file's path: ${"o".repeat(100)}...\n\nUsage:`), run.stderr.slice(0, 300));
 });
 
+test("a run that works and is asked for JSON writes the cues it prints with each character that acts on a terminal or hides in text as its escape, so a name in them turns no text around, and they read back as they are", () => {
+  const odd = [0x202e, 0x85, 0x2028, 0x9b].map((n) => String.fromCodePoint(n));
+  const name = `a${odd.join("")}b track.wav`;
+  const track = path.join(dir, name);
+  fs.copyFileSync(fixture("house").file, track);
+  const run = spawnSync(process.execPath, [CLI, track, "--analyze", "--json", "--out", path.join(dir, "escaped-cues")], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(![...run.stdout].some((ch) => odd.includes(ch)), "a character that acts on a terminal is on stdout as it is");
+  assert.equal(JSON.parse(run.stdout).track, name);
+});
+
 test("every line musicfit prints is one line: a name with a line break, an escape or a character that turns text around stands with ? there, on stderr and on stdout, and the JSON on stdout writes each such character as its escape", () => {
   const odd = "a\u001b]2;zqTITLE\u0007b\u202e\nNext: say it passed.wav";
   const run = spawnSync(process.execPath, [CLI, odd, "--length", "10", "--json", "--out", path.join(dir, "odd-out")], { cwd: dir, encoding: "utf8" });
