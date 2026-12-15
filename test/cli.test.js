@@ -11,6 +11,7 @@ const test = require("node:test");
 const { parse, check, parseTime, parseFps } = require("../skills/musicfit/scripts/musicfit");
 const { quoted } = require("../skills/musicfit/scripts/lib/audio");
 const { fixture, dir } = require("./helpers");
+const { REFUSALS, NOT_NUMBERS, NUMBER_FLAGS } = require("./cases");
 
 const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
 
@@ -797,8 +798,8 @@ test("a voice file that is not there, or a folder that cannot be written, is tol
 });
 
 test("--duck, --lufs, --bpm and --meter take numbers as people write them: a blank, hex or an exponent is refused in each flag's words", () => {
-  for (const [flag, message] of [["--duck", /--duck takes 0 to 40 dB/], ["--lufs", /--lufs takes -40 to -5/], ["--bpm", /--bpm takes 40 to 250/], ["--meter", /--meter takes 3 or 4/]]) {
-    for (const value of [" ", "0x10", "1e1", "-1e1", "Infinity", "12abc"]) assert.throws(() => parse(["song.mp3", "--length", "30", flag, value]), message, `${flag} ${JSON.stringify(value)}`);
+  for (const [flag, message] of NUMBER_FLAGS) {
+    for (const value of NOT_NUMBERS) assert.throws(() => parse(["song.mp3", "--length", "30", flag, value]), { message }, `${flag} ${JSON.stringify(value)}`);
   }
   for (const value of ["3/x", "3/", "3/4/5", "/4", "x/4"]) assert.throws(() => parse(["song.mp3", "--length", "30", "--meter", value]), /--meter takes 3 or 4/, value);
   const read = (flag, value) => parse(["song.mp3", "--length", "30", flag, value]);
@@ -814,6 +815,90 @@ test("--duck, --lufs, --bpm and --meter take numbers as people write them: a bla
   assert.equal(read("--meter", "4").meter, 4);
   // A hyphen starts a number here, not a flag.
   assert.equal(parse(["song.mp3", "--length", "30", "--lufs", "-9.5"]).lufs, -9.5);
+});
+
+test("every wrong argument of the cases is refused with exit code 2 and its words before any file is read, the usage of the flags after it, and as JSON on stdout too when --json was given before any --", () => {
+  for (const [args, said] of REFUSALS) {
+    const run = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8" });
+    assert.equal(run.status, 2, `${args.join(" ")}: ${run.stderr}`);
+    const [line, blank, usage] = run.stderr.split("\n");
+    assert.match(line.replace(/^musicfit: /, ""), said, args.join(" "));
+    assert.deepEqual([blank, usage], ["", "Usage: musicfit <track> --length <time> [options]"], args.join(" "));
+    assert.equal(run.stdout, "", args.join(" "));
+    // Asked for JSON, the refusal goes to stdout as JSON as well, where
+    // nothing went before: --json was read only once every word was.
+    const json = spawnSync(process.execPath, [CLI, ...args, "--json"], { cwd: dir, encoding: "utf8" });
+    if (args[args.length - 1] === "--length") continue;
+    assert.equal(json.status, 2, json.stderr);
+    assert.deepEqual(JSON.parse(json.stdout), { ok: false, error: line.replace(/^musicfit: /, "") }, args.join(" "));
+  }
+  // An unknown word before --json, and --json after --, where it is the
+  // track's name and asks for nothing.
+  const unknown = spawnSync(process.execPath, [CLI, "a.mp3", "--length", "5", "--bogus", "--json"], { cwd: dir, encoding: "utf8" });
+  assert.equal(unknown.status, 2);
+  assert.deepEqual(JSON.parse(unknown.stdout), { ok: false, error: "Unknown option: --bogus" });
+  const named = spawnSync(process.execPath, [CLI, "--length", "5", "--lufs", "-1", "--", "--json"], { cwd: dir, encoding: "utf8" });
+  assert.equal(named.status, 2);
+  assert.equal(named.stdout, "");
+});
+
+test("-- ends the options on the command line: the word after it is the track, a name that starts with a dash among them, and before it such a name is refused as before", () => {
+  for (const name of ["-take.wav", "--help", "-h", "--out=/tmp/x", "--json", "--", "--params"]) {
+    assert.equal(parse(["--length", "10", "--", name]).track, name);
+    assert.equal(parse(["--length", "10", "--json", "--", name]).json, true, name);
+  }
+  assert.throws(() => parse(["--length", "10", "--", "a.mp3", "b.mp3"]), /^Error: Give one track/);
+  assert.throws(() => parse(["-take.wav", "--length", "10"]), { message: "Unknown option: -take.wav" });
+  // An option's value is that value, -- too, as before.
+  assert.equal(parse(["song.mp3", "--length", "10", "--out", "--"]).out, "--");
+  // A track named as one of an object's own names is a track.
+  for (const name of ["constructor", "__proto__", "toString", "hasOwnProperty"]) assert.equal(parse([name, "--length", "10"]).track, name);
+  // An option no one knows is named cut, as a word of 128 KiB can be.
+  assert.throws(() => parse(["a.mp3", "--length", "10", `--${"w".repeat(131070)}`]), { message: `Unknown option: --${"w".repeat(98)}...` });
+  // A track whose name starts with a dash, as a glob gives it, read after --.
+  const track = path.join(dir, "-dash-track.wav");
+  fs.copyFileSync(fixture("house").file, track);
+  const out = path.join(dir, "dash-track");
+  const run = spawnSync(process.execPath, [CLI, "--analyze", "--out", out, "--", path.basename(track)], { cwd: dir, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, "cues.json"), "utf8")).track, "-dash-track.wav");
+  const before = spawnSync(process.execPath, [CLI, path.basename(track), "--analyze", "--out", out], { cwd: dir, encoding: "utf8" });
+  assert.equal(before.status, 2);
+  assert.match(before.stderr, /^musicfit: Unknown option: -dash-track\.wav\n/);
+});
+
+test("a time, a number or a word past 100 characters is refused in its flag's own words before any pattern reads it, as a number's pattern took 14 s on 128 KiB of digits, and one of 100 characters is read as before", () => {
+  const word = "1".repeat(131072);
+  const cpu = process.cpuUsage();
+  for (const [flag, value, message] of [["--duck", `${word}x`, /^--duck takes 0 to 40 dB$/], ["--lufs", `-${word}x`, /^--lufs takes -40 to -5/], ["--bpm", `${word}.x`, /^--bpm takes 40 to 250$/], ["--meter", `${word}x/4`, /^--meter takes 3 or 4/], ["--length", `${word}x`, /^--length takes a time such as 32, 32\.5s, 960f or 1:05, not 1{100}\.\.\.$/], ["--fps", `${word}/x`, /^--fps takes a frame rate such as 30, 29\.97 or 30000\/1001, not 1{100}\.\.\.$/], ["--end", `${"a".repeat(1048576)}`, /^--end takes auto, natural or fade$/]]) {
+    assert.throws(() => parse(["song.mp3", "--length", "30", flag, value]), { message }, flag);
+  }
+  const used = process.cpuUsage(cpu);
+  assert.ok(used.user + used.system < 2e6, `${(used.user + used.system) / 1e6} s of CPU`);
+  // 100 characters are read, 101 are not.
+  assert.equal(parse(["song.mp3", "--length", `${"0".repeat(98)}30`]).length, 30);
+  assert.throws(() => parse(["song.mp3", "--length", `${"0".repeat(99)}30`]), /^Error: --length takes a time/);
+  assert.equal(parse(["song.mp3", "--length", "30", "--lufs", `-${"0".repeat(97)}14`]).lufs, -14);
+  assert.throws(() => parse(["song.mp3", "--length", "30", "--lufs", `-${"0".repeat(98)}14`]), /^Error: --lufs takes/);
+  // A time in frames that would wait for the video's rate is held to the
+  // same bound, and refused before the video is read.
+  assert.deepEqual(parse(["song.mp3", "--video", "film.mp4", "--length", `${" ".repeat(96)}300f`]).frames, { length: `${" ".repeat(96)}300f` });
+  assert.throws(() => parse(["song.mp3", "--video", "film.mp4", "--length", `${" ".repeat(97)}300f`]), /^Error: --length takes a time/);
+});
+
+test("a path past 4096 bytes names no file and is refused with exit 2 before any work, the track's and --voice's, --video's and --out's, and one of 4096 bytes is taken", () => {
+  for (const [args, said] of [
+    [["a".repeat(4097), "--length", "10"], `The track's name is 4097 bytes, longer than any file's path: ${"a".repeat(100)}...`],
+    [["a.mp3", "--length", "10", "--voice", "v".repeat(5000)], `--voice takes a path, and was given 5000 bytes, longer than any file's path: ${"v".repeat(100)}...`],
+    [["a.mp3", "--length", "10", "--video", "\u00e9".repeat(2049)], `--video takes a path, and was given 4098 bytes, longer than any file's path: ${"\u00e9".repeat(100)}...`],
+    [["a.mp3", "--length", "10", "--out", "o".repeat(4097)], `--out takes a path, and was given 4097 bytes, longer than any file's path: ${"o".repeat(100)}...`],
+  ]) {
+    assert.throws(() => parse(args), { message: said });
+  }
+  assert.equal(parse(["a".repeat(4096), "--length", "10", "--voice", "v".repeat(4096)]).voice.length, 4096);
+  const run = spawnSync(process.execPath, [CLI, "a.mp3", "--length", "10", "--out", "o".repeat(4097)], { cwd: dir, encoding: "utf8" });
+  assert.equal(run.status, 2);
+  assert.ok(run.stderr.startsWith(`musicfit: --out takes a path, and was given 4097 bytes, longer than any file's path: ${"o".repeat(100)}...\n\nUsage:`), run.stderr.slice(0, 300));
 });
 
 test("every line musicfit prints is one line: a name with a line break, an escape or a character that turns text around stands with ? there, on stderr and on stdout, and the JSON on stdout writes each such character as its escape", () => {

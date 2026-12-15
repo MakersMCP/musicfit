@@ -111,4 +111,35 @@ function matched(expected, found, within) {
   return hits / expected.length;
 }
 
-module.exports = { fixture, outDir, matched, dir };
+// The options that take the word after them, and the switches, as the
+// kit's table has them.
+const VALUED = new Set(["--length", "--hit", "--drop", "--fps", "--voice", "--duck", "--video", "--video-sound", "--lufs", "--end", "--fade", "--bpm", "--meter", "--out"]);
+const SWITCHES = new Set(["--analyze", "--json"]);
+
+// The parameters a command line gives, as the one JSON object --params
+// takes: the track, each option by its flag's name without the dashes, a
+// switch as true, and an option with no value as "", which the kit refuses
+// in the same words. A second name for the track makes a list, which the
+// parameters refuse.
+function paramsOf(args) {
+  const p = {};
+  const tracks = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const eq = a.indexOf("=");
+    if (a === "--") {
+      tracks.push(...args.slice(i + 1));
+      break;
+    } else if (a === "-h" || a === "--help") p.help = true;
+    else if (a === "-v" || a === "--version") p.version = true;
+    else if (SWITCHES.has(a)) p[a.slice(2)] = true;
+    else if (a.startsWith("--") && eq > 0) p[a.slice(2, eq)] = a.slice(eq + 1);
+    else if (VALUED.has(a)) p[a.slice(2)] = args[++i] === undefined ? "" : args[i];
+    else if (a.startsWith("--")) p[a.slice(2)] = true;
+    else tracks.push(a);
+  }
+  if (tracks.length) p.track = tracks.length === 1 ? tracks[0] : tracks;
+  return p;
+}
+
+module.exports = { fixture, outDir, matched, dir, paramsOf };

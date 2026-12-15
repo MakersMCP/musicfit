@@ -12,6 +12,7 @@ const { stopAll } = require("./lib/out");
 const version = require("./lib/version");
 
 const USAGE = `Usage: musicfit <track> --length <time> [options]
+       musicfit --params - | --params-once <file> | --params <file>
 
 Fits a music track to a video cut: makes it exactly --length long by
 cutting or looping whole bars, lands its drop on --hit, ends it on a beat,
@@ -60,59 +61,184 @@ Options:
   -h, --help        show this help
   -v, --version     show the version
 
+The options can come as one JSON object instead, alone on the command
+line: --params - reads it from stdin, --params-once <file> reads it from
+a file and removes the file before any other work, and --params <file>
+reads it and keeps the file. Such a file is read only as a regular file,
+not a link, owned by the user who runs musicfit, which is not checked on
+Windows. Its members are track (the track's path) and each option by its
+flag's name without the two dashes, as {"track": "track.mp3", "length":
+"960f", "fps": 30, "json": true}: a time or a number as text, read as its
+flag reads it, or as a JSON number, which is seconds for a time, and a
+switch as true or false. On the command line -- ends the options: the
+word after it is the track, also one whose name starts with a dash.
+
 Times are seconds unless they end in f: frames at --fps, or with --video and
 no --fps at the video's frame rate. The track can be any file ffmpeg reads,
 a video's sound included, but a file, not an address. Needs Node 22 or
 newer and ffmpeg 4.4 or newer; set FFMPEG_PATH to pick the ffmpeg.`;
 
 const VALUED = new Set(["--length", "--hit", "--drop", "--fps", "--voice", "--duck", "--video", "--video-sound", "--lufs", "--end", "--fade", "--bpm", "--meter", "--out"]);
+const SWITCHES = { "--analyze": "analyze", "--json": "json" };
+// The options that take a time or a number, which the parameters may give
+// as a JSON number too.
+const NUMBERS = new Set(["length", "hit", "drop", "fade", "fps", "duck", "lufs", "bpm", "meter"]);
+// No file's path is longer: a value past it names no file.
+const PATH_MOST = 4096;
+// No time, number or word an option takes is longer, and one past it is
+// refused in that option's own words before any pattern reads it: the
+// pattern of a number took 14 s on 128 KiB of digits, the longest word of
+// a command line on Linux, as its time grows with the square of the
+// length, and would have held a run given 64 MiB of them in the parameters
+// for weeks.
+const WORD_MOST = 100;
+const { cut, cutJson } = require("./lib/params");
+
+// A value as an option's pattern reads it, or null past WORD_MOST.
+const word = (value) => {
+  const text = String(value);
+  return text.length <= WORD_MOST ? text : null;
+};
 
 // A number as people write it. Number() also reads a blank as 0, and takes
 // hex and exponents, none of which anyone means here: those read as no number,
-// and each flag refuses it in its own words.
-const number = (value) => (/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(String(value).trim()) ? Number(value) : NaN);
+// and each flag refuses it in its own words. A JSON number in the parameters
+// is that number, so a duck under a millionth, which JSON writes as 1e-7, is
+// taken.
+const number = (value) => {
+  if (typeof value === "number") return value;
+  const text = word(value);
+  return text !== null && /^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(text.trim()) ? Number(text) : NaN;
+};
 
+// A frame rate as people write it: a JSON number between 1 and 240 reads
+// as the same number written out.
 function parseFps(value) {
-  const m = /^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec(value);
+  const text = word(value);
+  const m = text === null ? null : /^(\d+(?:\.\d+)?)(?:\/(\d+(?:\.\d+)?))?$/.exec(text);
   const fps = m ? Number(m[1]) / (m[2] ? Number(m[2]) : 1) : NaN;
-  if (!(fps >= 1 && fps <= 240)) throw new Error(`--fps takes a frame rate such as 30, 29.97 or 30000/1001, not ${value}`);
+  if (!(fps >= 1 && fps <= 240)) throw new Error(`--fps takes a frame rate such as 30, 29.97 or 30000/1001, not ${cut(value)}`);
   return fps;
 }
 
-// Seconds from "32", "32.5s", "960f" (frames) or "1:05.5".
+// Seconds from "32", "32.5s", "960f" (frames) or "1:05.5", or from a JSON
+// number of seconds, which is never under 0, as no time written so is.
 function parseTime(name, value, fps) {
-  const text = String(value).trim();
   let t = NaN;
-  let m;
-  if ((m = /^(\d+(?:\.\d+)?)f$/i.exec(text))) t = Number(m[1]) / fps;
-  else if ((m = /^(\d+(?:\.\d+)?)s?$/i.exec(text))) t = Number(m[1]);
-  else if ((m = /^(\d+):(\d{1,2}(?:\.\d+)?)$/.exec(text))) t = Number(m[1]) * 60 + Number(m[2]);
-  if (!Number.isFinite(t)) throw new Error(`${name} takes a time such as 32, 32.5s, 960f or 1:05, not ${value}`);
+  if (typeof value === "number") t = value >= 0 ? value : NaN;
+  else {
+    const text = (word(value) || "").trim();
+    let m;
+    if ((m = /^(\d+(?:\.\d+)?)f$/i.exec(text))) t = Number(m[1]) / fps;
+    else if ((m = /^(\d+(?:\.\d+)?)s?$/i.exec(text))) t = Number(m[1]);
+    else if ((m = /^(\d+):(\d{1,2}(?:\.\d+)?)$/.exec(text))) t = Number(m[1]) * 60 + Number(m[2]);
+  }
+  if (!Number.isFinite(t)) throw new Error(`${name} takes a time such as 32, 32.5s, 960f or 1:05, not ${cut(value)}`);
   return t;
 }
 
-function parse(argv) {
-  const raw = {};
-  const flags = { help: false, version: false, analyze: false, json: false };
-  const rest = [];
+// A time given in frames, as text: a JSON number is seconds.
+const inFrames = (value) => word(value) !== null && /^\s*\d+(?:\.\d+)?f\s*$/i.test(value);
+
+// A word an option takes in any case, or "" past WORD_MOST, which none is.
+const lower = (value) => (word(value) || "").toLowerCase();
+
+// The two readers of options, the command line's words (readArgv) and the
+// parameters' JSON object (readObject), fill one record: the raw values by
+// option name, the switches, the track and the flags given, in order.
+// build() checks that record and makes the options from it, so each value
+// meets the same checks and the same words, and none goes back through a
+// reader of words.
+const record = (from) => ({ from, raw: new Map(), switches: new Set(), inputs: [], given: [], help: false, version: false });
+
+function readArgv(argv) {
+  const r = record("argv");
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    // Everything after -- is the track, also a name that starts with a
+    // dash, as a glob of such names gives.
+    if (arg === "--") {
+      r.inputs.push(...argv.slice(i + 1));
+      break;
+    }
     const eq = arg.indexOf("=");
     const name = arg.startsWith("--") && eq > 0 ? arg.slice(0, eq) : arg;
-    if (arg === "-h" || arg === "--help") flags.help = true;
-    else if (arg === "-v" || arg === "--version") flags.version = true;
-    else if (arg === "--analyze") flags.analyze = true;
-    else if (arg === "--json") flags.json = true;
-    else if (VALUED.has(name)) {
+    if (arg === "-h" || arg === "--help") r.help = true;
+    else if (arg === "-v" || arg === "--version") r.version = true;
+    // Its own names only: a file called constructor or __proto__ is a file.
+    else if (Object.hasOwn(SWITCHES, arg)) {
+      r.switches.add(SWITCHES[arg]);
+      r.given.push(arg);
+    } else if (VALUED.has(name)) {
       const value = name !== arg ? arg.slice(eq + 1) : argv[++i];
       if (value === undefined || value === "" || (name === arg && /^--[a-z]/.test(value))) throw new Error(`${name} needs a value`);
-      raw[name.slice(2)] = value;
-    } else if (arg.startsWith("-") && arg.length > 1 && !/^-\d/.test(arg)) throw new Error(`Unknown option: ${arg}`);
-    else rest.push(arg);
+      r.raw.set(name.slice(2), value);
+      r.given.push(name);
+    } else if (arg.startsWith("-") && arg.length > 1 && !/^-\d/.test(arg)) throw new Error(`Unknown option: ${cut(arg)}`);
+    else r.inputs.push(arg);
   }
+  return r;
+}
+
+// What each member of the parameters takes: the track, a time or a number
+// (as text, read as its flag reads it, or as a JSON number), a text, or a
+// switch. A Map, so __proto__, constructor and toString are no members
+// (kit lessons 3.5).
+const MEMBERS = new Map([["track", "track"], ...[...VALUED].map((flag) => [flag.slice(2), NUMBERS.has(flag.slice(2)) ? "number" : "text"]), ...Object.values(SWITCHES).map((n) => [n, "switch"])]);
+
+// A value of the parameters as a message shows it: as JSON writes it, a
+// number as JavaScript writes it, cut.
+const shown = (value) => (typeof value === "number" ? cut(String(value), 60) : cutJson(value, 60));
+
+function readObject(object) {
+  const r = record("params");
+  for (const [name, value] of Object.entries(object)) {
+    if (name === "help" || name === "version") throw new Error(`--${name} is not an option of the parameters; see musicfit --${name}`);
+    const kind = MEMBERS.get(name);
+    if (!kind) throw new Error(name.startsWith("-") ? `Unknown option: ${cut(name)}; the parameters name each option by its flag without the two dashes` : `Unknown option: --${cut(name)}`);
+    const label = kind === "track" ? name : `--${name}`;
+    // A NUL ends a name for the system and is in no option's value.
+    if (typeof value === "string" && value.includes("\0")) throw new Error(`${label} holds a NUL character, which no file's name and no option's value holds`);
+    if (kind === "track") {
+      if (typeof value !== "string") throw new Error(`track takes a file's path, not ${shown(value)}`);
+      r.inputs = [value];
+    } else if (kind === "switch") {
+      if (typeof value !== "boolean") throw new Error(`${label} takes true or false, not ${shown(value)}`);
+      if (value) {
+        r.switches.add(name);
+        r.given.push(label);
+      }
+    } else {
+      if (value === "") throw new Error(`${label} needs a value`);
+      // A time or a number as text or as a finite JSON number, which stays
+      // that number; a path or a word as text.
+      const finite = kind === "number" && typeof value === "number" && Number.isFinite(value);
+      if (typeof value !== "string" && !finite) throw new Error(`${label} takes ${kind === "number" ? "a text or a finite number" : "a text"}, not ${shown(value)}`);
+      r.raw.set(name, value);
+      r.given.push(label);
+    }
+  }
+  return r;
+}
+
+function build(r) {
+  const flags = { help: r.help, version: r.version, analyze: r.switches.has("analyze"), json: r.switches.has("json") };
   if (flags.help || flags.version) return { ...flags };
+  const rest = r.inputs;
+  // An object of the options' own names, as both readers take no other:
+  // makersmcp reads its fact analyze_fps from the line that reads raw.fps.
+  const raw = Object.fromEntries(r.raw);
+  // Bounded before any work: a path past PATH_MOST names no file, and only
+  // the parameters carry values this long.
+  const bytes = (value) => Buffer.byteLength(String(value));
+  const long = (value) => bytes(value) > PATH_MOST;
+  for (const input of rest) if (long(input)) throw new Error(`The track's name is ${bytes(input)} bytes, longer than any file's path: ${cut(input)}`);
+  for (const key of ["voice", "video", "out"]) if (raw[key] !== undefined && long(raw[key])) throw new Error(`--${key} takes a path, and was given ${bytes(raw[key])} bytes, longer than any file's path: ${cut(raw[key])}`);
+  // An example run as the run itself came: a command line after flags, the
+  // parameters' object after the parameters, which a reader writes to a file.
+  const example = (argv, object) => (r.from === "params" ? object : argv);
   // An empty name, as a script gives for a variable never set, is no track.
-  if (rest.length !== 1 || !rest[0]) throw new Error("Give one track, for example: musicfit track.mp3 --length 30");
+  if (rest.length !== 1 || !rest[0]) throw new Error(`Give one track, for example: ${example("musicfit track.mp3 --length 30", '{"track": "track.mp3", "length": 30}')}`);
   const fps = raw.fps !== undefined ? parseFps(raw.fps) : 30;
   // With --video and no --fps, frames count at the video's frame rate: a
   // time given in frames waits in `frames` until main() has read it.
@@ -121,12 +247,12 @@ function parse(argv) {
   for (const name of ["length", "hit", "drop", "fade"]) {
     const value = raw[name];
     if (value === undefined) continue;
-    if (later && /^\s*\d+(?:\.\d+)?f\s*$/i.test(value)) options.frames = { ...options.frames, [name]: value };
+    if (later && inFrames(value)) options.frames = { ...options.frames, [name]: value };
     else options[name] = parseTime(`--${name}`, value, fps);
   }
   if (raw.voice !== undefined) options.voice = raw.voice;
   if (raw["video-sound"] !== undefined) {
-    options.videoSound = raw["video-sound"].toLowerCase();
+    options.videoSound = lower(raw["video-sound"]);
     if (!["keep", "voice", "drop"].includes(options.videoSound)) throw new Error("--video-sound takes keep, voice or drop");
     if (raw.video === undefined) throw new Error("--video-sound goes with --video");
   }
@@ -144,7 +270,7 @@ function parse(argv) {
     if (!(options.lufs >= -40 && options.lufs <= -5)) throw new Error("--lufs takes -40 to -5, for example -14 or -16");
   }
   if (raw.end !== undefined) {
-    options.end = raw.end.toLowerCase();
+    options.end = lower(raw.end);
     if (!["auto", "natural", "fade"].includes(options.end)) throw new Error("--end takes auto, natural or fade");
   }
   if (raw.bpm !== undefined) {
@@ -153,7 +279,8 @@ function parse(argv) {
   }
   if (raw.meter !== undefined) {
     // A number of beats, or that over a note value: 3 or 3/4.
-    const beats = /^([^/]*?)(?:\/\d+\s*)?$/.exec(raw.meter);
+    const text = word(raw.meter);
+    const beats = text === null ? null : /^([^/]*?)(?:\/\d+\s*)?$/.exec(text);
     options.meter = beats ? number(beats[1]) : NaN;
     if (![2, 3, 4, 6].includes(options.meter)) throw new Error("--meter takes 3 or 4 (also 2 or 6)");
   }
@@ -161,6 +288,9 @@ function parse(argv) {
   if (!options.frames) check(options);
   return options;
 }
+
+// The options a command line gives.
+const parse = (argv) => build(readArgv(argv));
 
 // The rules for the times, once each is known in seconds. --length's 1 and
 // 3600 stay written out on their line: makersmcp reads its facts
@@ -280,11 +410,35 @@ function stopOnSignals(json) {
 const stated = (message) => `musicfit: ${oneLine(message)}\n`;
 
 async function main() {
+  const argv = process.argv.slice(2);
+  const { spellingAt, paramsForm, readParams } = require("./lib/params");
+  // A run made with one of the parameters' spellings, which a program or an
+  // assistant writes: its refusals come as one line, without the usage of
+  // the flags after them.
+  const params = spellingAt(argv, VALUED) >= 0;
+  // Asked for JSON by --json before any --, or by json in the parameters.
+  let json = (argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv).includes("--json");
   let options;
   try {
-    options = parse(process.argv.slice(2));
+    // The parameters as one JSON object, read before any other work: a
+    // --params-once file is gone before any folder is looked at and before
+    // any program starts.
+    const form = paramsForm(argv, VALUED);
+    if (form) {
+      const object = await readParams(form);
+      json = object.json === true;
+      options = build(readObject(object));
+    } else {
+      const r = readArgv(argv);
+      json = r.switches.has("json");
+      options = build(r);
+    }
   } catch (err) {
-    process.stderr.write(`${stated(err.message)}\n${USAGE}\n`);
+    // Asked for JSON, a caller reading stdout gets it for a wrong argument
+    // too, as for any other failure. The usage of the flags follows on
+    // stderr after a run made with flags, for the person who typed them.
+    if (json) process.stdout.write(toJson({ ok: false, error: err.message }) + "\n");
+    process.stderr.write(params ? stated(err.message) : `${stated(err.message)}\n${USAGE}\n`);
     process.exit(2);
   }
   if (options.help) return void process.stdout.write(`${USAGE}\n`);
@@ -292,7 +446,7 @@ async function main() {
   stopOnSignals(options.json);
   const fail = (message, code) => {
     if (options.json) process.stdout.write(toJson({ ok: false, error: message }) + "\n");
-    process.stderr.write(`${stated(message)}${code === 2 ? `\n${USAGE}\n` : ""}`);
+    process.stderr.write(`${stated(message)}${code === 2 && !params ? `\n${USAGE}\n` : ""}`);
     process.exit(code);
   };
   if (options.frames) {
@@ -329,4 +483,4 @@ async function main() {
 
 if (require.main === module) main();
 
-module.exports = { parse, check, parseTime, parseFps, summary };
+module.exports = { parse, readArgv, readObject, build, check, parseTime, parseFps, summary };
