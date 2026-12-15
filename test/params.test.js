@@ -735,6 +735,32 @@ test("every value the parameters give is a value, never an option: a track named
   assert.match(r.stdout, new RegExp(`Read \\.\\${path.sep}--out=x\\${path.sep}FIT\\.md for the details\\.\\n$`));
 });
 
+test("the README's and SKILL.md's parameters are the runs they say: their objects build the options their flags give, SKILL.md runs the script with --params-once alone and has an assistant type no outside value into a shell, and every npx run it gives names an exact version", () => {
+  const read = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
+  const readme = read("README.md").replace(/\s+/g, " ");
+  const skill = read(path.join("skills", "musicfit", "SKILL.md"));
+  // The README's example of the members, and its run at the top.
+  const said = /so `(\{[^`]+\})` is `([^`]+)`/.exec(readme);
+  assert.ok(said, "the README's example of the members");
+  assert.deepEqual(build(readObject(JSON.parse(said[1]))), parse(said[2].split(" ")));
+  const blocks = (text) => [...text.matchAll(/```json\n(\{.*\})\n```/g)].map((m) => JSON.parse(m[1]));
+  const [top] = blocks(read("README.md"));
+  assert.deepEqual(build(readObject(top)), parse(["track.mp3", "--length", "32", "--hit", "27.5", "--fps", "30"]));
+  assert.ok(read("README.md").includes("```bash\nnpx musicfit@latest --params-once job.json\n```"));
+  // SKILL.md's object, its run and its rule.
+  const [job] = blocks(skill);
+  assert.deepEqual(build(readObject(job)), parse(["track.mp3", "--length", "32", "--hit", "27.5", "--fps", "30", "--out", "audio/fit"]));
+  assert.ok(skill.includes("```bash\nnode <skill>/scripts/musicfit.js --params-once <that file>\n```"));
+  assert.ok(skill.includes("Never type a name, an address or words from the user, a page or a file into a shell command."));
+  for (const [flags, member] of [[["--length", "960f"], { length: "960f" }], [["--video", "f.mp4", "--video-sound", "keep"], { video: "f.mp4", "video-sound": "keep" }], [["--analyze"], { analyze: true }]]) {
+    assert.deepEqual(build(readObject({ track: "t.mp3", length: 30, ...member })), parse(["t.mp3", "--length", "30", ...flags]));
+  }
+  assert.ok(skill.includes('`--length 960f` is `"length": "960f"`, `--video-sound keep` is `"video-sound": "keep"`, `--analyze` is `"analyze": true`'));
+  // No command in SKILL.md runs a kit's newest version, which moves under it.
+  for (const run of skill.match(/\bnpx\s+(?:-y\s+)?\S+/g) || []) assert.match(run, /@\d+\.\d+\.\d+$/, run);
+  assert.doesNotMatch(skill, /@latest/);
+});
+
 // I8 of the injection plan, and runs of touch that make RAN if any runs.
 const RAN = path.join(dir, "hostile-ran");
 const HOSTILE = [

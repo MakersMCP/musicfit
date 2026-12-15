@@ -4,9 +4,15 @@
 
 Fit a music track to a video cut. musicfit makes the track exactly as long as the video by cutting or looping whole bars, lands its drop on the second you pick, ends it on a beat, ducks it under a voice and sets its loudness. Give it the video too and it lays the track under it.
 
-```bash
-npx musicfit@latest track.mp3 --length 32 --hit 27.5 --fps 30
+```json
+{"track": "track.mp3", "length": 32, "hit": 27.5, "fps": 30}
 ```
+
+```bash
+npx musicfit@latest --params-once job.json
+```
+
+The parameters go as one JSON object in a file, here job.json, which `--params-once` reads and removes before any other work, so your file names and numbers stay off the command line that starts musicfit, where other users of the machine can read them and a shell would act on them; the run is the same in bash, PowerShell and cmd.exe, as the only name on it is the file's, which you chose. The absolute paths of your files and of the output folder can still stand on the command lines of the ffmpeg it runs, which takes files by their paths. An assistant writes that file with its own file tool and never types a value from you, a page or a file into a shell. Each option is the member named by its flag without the two dashes, as `length` for `--length` or `"analyze": true` for `--analyze`, and `track` is the track. People typing their own file names can give the same as flags, as [Use it from the command line](#use-it-from-the-command-line) shows.
 
 ![A 97 second house track fitted to 32 seconds with its drop on 27.5 s and a voice over it](.github/assets/seams.png)
 
@@ -130,12 +136,13 @@ Then ask as usual:
 
 > Fit track.mp3 to my 30 second launch video, with the drop on the logo at 24 seconds
 
-The skill carries its own script, so it installs nothing else and needs no API key.
+The skill carries its own script, so it installs nothing else and needs no API key. It has your agent write each run's options into a new file with its own file tool and run the script with `--params-once`, as above, so no name or number of yours stands in a command your agent types.
 
 ## Use it from the command line
 
 ```
 npx musicfit@latest <track> --length <time> [options]
+npx musicfit@latest --params - | --params-once <file> | --params <file>
 
   --length <time>   how long the result is, e.g. 32, 32s, 960f or 1:05
   --hit <time>      where the drop lands in the result
@@ -177,9 +184,11 @@ npx musicfit@latest <track> --length <time> [options]
 
 Times are seconds unless they end in `f`, which counts frames at `--fps`, or with `--video` and no `--fps` at the video's frame rate. The track can be any file ffmpeg reads, the sound of a video included. A track or a voice is refused as cut short where ffmpeg, as it reads it, says the file ends before its data does: an MP4, a MOV or an M4A whose samples run past its end, or a Matroska or WebM file that ends early. A video is refused so too, and also where ffmpeg says a packet of its picture is broken. An MP4, a MOV or an M4A is refused as cut short, as the track, the voice or the video, where its own index stops part way, or is missing while its data is there; [Limits](#limits) says what musicfit cannot tell. An MP4, a MOV or an M4A that starts with an ID3v2 tag is refused too: ffmpeg 4.4 and 8 read most such files' picture and sound from the wrong place, as their index counts from the first byte of the file without the tag, and ffmpeg 9 does not read them at all, so give a copy without the tag. ffmpeg 9 does not read past such a tag in many kinds of file, WAV, AIFF, CAF, Matroska, WebM, AVI and ASF among them, which ffmpeg 4.4 and 8 can read whole behind one such tag. A track, a voice or a video that starts with an ID3v2 tag and in which ffmpeg finds no data it reads is refused with the tag named as a cause beside the others, a kind of file ffmpeg does not read or one cut short or damaged: give a whole copy without the tag. musicfit reads files, not addresses: a track, a voice or a video given as `https://...` is refused, so save the file first and give that; an assistant fetches it with its own fetch tool, never with a command that holds the address.
 
+The options can come as one JSON object instead, alone on the command line: `--params -` reads it from stdin, `--params-once <file>` from a file it removes before any other work, and `--params <file>` from a file it keeps, as a job file of your own. Its members are `track` (the track's path) and each option by its flag's name without the two dashes, a time or a number as text, read as its flag reads it, or as a JSON number, which is seconds for a time, and a switch as true or false, so `{"track": "track.mp3", "length": "900f", "hit": 15, "fps": 30, "duck": 0.5, "analyze": false}` is `track.mp3 --length 900f --hit 15 --fps 30 --duck 0.5`; a member no option has, `help`, `version` and a value of another kind are refused with exit code 2, in the words the flag's own refusal uses, with no usage after them. A number given so is that number, so a `duck` under a millionth, which JSON writes as `1e-7`, is taken, where the flag's text `1e-7` is refused as no number people write. stdin is read to its end within 120 s and 64 MiB, and never from a terminal; a file only as a regular file of 64 MiB at most, not a link, owned by the user who runs musicfit (on Windows the owner is not checked); and a `--params-once` file that cannot be removed refuses the run. Asked for JSON, with `--json` or `"json": true`, a refused argument also goes to stdout as `{"ok": false, "error": ...}`. A path, the track's, `--voice`'s, `--video`'s or `--out`'s, is held to 4096 bytes, and a time, a number or a word to 100 characters, on the command line too. `--` ends the options on the command line: the word after it is the track, so a name that starts with a dash can follow it. Before it, such a name is read as an option: one spelled like an option of musicfit's, as a file named `--out=..`, is taken as that option, and any other is refused as an option musicfit does not know.
+
 Every line musicfit prints, a refusal's too, is one line: a character of a name that would act on the terminal or start a line of its own stands as ? there, and the JSON on stdout writes it as its escape. The summary names the FIT.md to read from the folder the run was started in, after `./`, or by its whole path.
 
-Some runs:
+Some runs, with flags as a person types them:
 
 ```bash
 npx musicfit@latest track.mp3 --length 15
@@ -190,7 +199,7 @@ npx musicfit@latest track.mp3 --length 32 --video talk.mp4 --video-sound voice
 npx musicfit@latest track.mp3 --analyze
 ```
 
-Installed globally (`npm install -g musicfit`), the command is `musicfit`. npx keeps the copy an earlier run fetched, so `npx musicfit@latest` is how you get a newer version. What a run needs is under [Requirements](#requirements).
+npx hands the words after the kit's name to npm's own script shell again, which can expand `{ }` and `[ ]` in a name even where your prompt kept it whole, as `{a,b}.mp3` or `[1].mp3`, so give such a name in the parameters. Installed globally (`npm install -g musicfit`), the command is `musicfit`. npx keeps the copy an earlier run fetched, so `npx musicfit@latest` is how you get a newer version. What a run needs is under [Requirements](#requirements).
 
 ## How it works
 
