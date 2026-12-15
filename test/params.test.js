@@ -735,7 +735,7 @@ test("every value the parameters give is a value, never an option: a track named
   assert.match(r.stdout, new RegExp(`Read \\.\\${path.sep}--out=x\\${path.sep}FIT\\.md for the details\\.\\n$`));
 });
 
-test("the README's and SKILL.md's parameters are the runs they say: their objects build the options their flags give, SKILL.md runs the script with --params-once alone and has an assistant type no outside value into a shell, and every npx run it gives names an exact version", () => {
+test("the README's and SKILL.md's parameters are the runs and the refusals they say: their objects build the options their flags give, SKILL.md runs the script with --params-once alone, has an assistant type no outside value into a shell, names the members that take a number and gives no npx run, and the README says how the parameters and a name that starts with a dash are refused", () => {
   const read = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
   const readme = read("README.md").replace(/\s+/g, " ");
   const skill = read(path.join("skills", "musicfit", "SKILL.md"));
@@ -756,9 +756,33 @@ test("the README's and SKILL.md's parameters are the runs they say: their object
     assert.deepEqual(build(readObject({ track: "t.mp3", length: 30, ...member })), parse(["t.mp3", "--length", "30", ...flags]));
   }
   assert.ok(skill.includes('`--length 960f` is `"length": "960f"`, `--video-sound keep` is `"video-sound": "keep"`, `--analyze` is `"analyze": true`'));
-  // No command in SKILL.md runs a kit's newest version, which moves under it.
-  for (const run of skill.match(/\bnpx\s+(?:-y\s+)?\S+/g) || []) assert.match(run, /@\d+\.\d+\.\d+$/, run);
+  // SKILL.md runs the script in the skill's own folder, never npx, so no
+  // run it gives moves under it to another version (list 3).
+  assert.deepEqual(skill.match(/\bnpx\b.*/g) || [], []);
   assert.doesNotMatch(skill, /@latest/);
+  // The members it says take a number are those that take one.
+  const numbered = /a time or a number also as a number \(([^)]+)\)/.exec(skill);
+  assert.ok(numbered, "SKILL.md names the members that take a number");
+  const named = numbered[1].replace(/`/g, "").split(/, | and /);
+  const take = (member) => {
+    try {
+      readObject({ track: "t.mp3", [member]: 5 });
+      return true;
+    } catch (err) {
+      return !/takes a text, not 5|takes true or false|takes a file's path/.test(err.message);
+    }
+  };
+  for (const member of ["track", "length", "hit", "drop", "fade", "fps", "duck", "lufs", "bpm", "meter", "voice", "video", "video-sound", "end", "out", "analyze", "json"]) assert.equal(take(member), named.includes(member), member);
+  // README's words for the refusals of the parameters and for a name that
+  // starts with a dash before --, as the kit gives them.
+  const options = read("README.md").replace(/\s+/g, " ");
+  assert.ok(options.includes("a member no option has is refused as an option musicfit does not know, a value an option refuses in the words its flag's refusal uses, and `help`, `version`, a value of another kind and a NUL in words of their own, each with exit code 2 and no usage after it."));
+  assert.throws(() => readObject({ wat: 1 }), { message: "Unknown option: --wat" });
+  assert.throws(() => readObject({ help: true }), { message: "--help is not an option of the parameters; see musicfit --help" });
+  assert.throws(() => readObject({ track: "t.mp3", lufs: true }), { message: "--lufs takes a text or a finite number, not true" });
+  assert.ok(options.includes("any other is refused as an option musicfit does not know, but for a lone `-` and a name of a dash and a digit, as `-1.wav`, which are taken as the track."));
+  for (const name of ["-", "-1.wav"]) assert.equal(parse([name, "--length", "10"]).track, name);
+  assert.throws(() => parse(["-x.wav", "--length", "10"]), { message: "Unknown option: -x.wav" });
 });
 
 // I8 of the injection plan, and runs of touch that make RAN if any runs.

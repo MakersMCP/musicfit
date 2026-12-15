@@ -49,6 +49,11 @@ test("Claude Code's plugin manifest and Gemini CLI's extension manifest name the
   const gemini = read("gemini-extension.json");
   assert.deepEqual(gemini, { name: pkg.name, version: pkg.version, description: pkg.description });
   assert.ok(fs.existsSync(path.join(__dirname, "..", "skills", "musicfit", "SKILL.md")));
+  // The README's installs from a shell, each with the step that adds the
+  // plugin after its marketplace.
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
+  assert.ok(readme.includes("claude plugin marketplace add MakersMCP/musicfit\nclaude plugin install musicfit@musicfit\n"));
+  assert.ok(readme.includes("codex plugin marketplace add MakersMCP/musicfit\ncodex plugin add musicfit@musicfit\n"));
   const publish = fs.readFileSync(path.join(__dirname, "..", ".github", "workflows", "publish.yml"), "utf8");
   assert.ok(publish.includes("for file in .claude-plugin/marketplace.json .claude-plugin/plugin.json .codex-plugin/plugin.json plugin.json gemini-extension.json; do"), "the manifests are checked against the tag");
   assert.ok(publish.indexOf("Check the tag matches the version") < publish.indexOf("npm publish --provenance"), "the tag is checked before the publish");
