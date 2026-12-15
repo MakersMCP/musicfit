@@ -7,7 +7,7 @@ const path = require("node:path");
 const { fit, files, outDir } = require("./lib/fit");
 const { underVideo, oneLine, toJson } = require("./lib/report");
 const { probe, fpsText } = require("./lib/video");
-const { quoted } = require("./lib/audio");
+const { quoted, stopChildren } = require("./lib/audio");
 const { stopAll } = require("./lib/out");
 const version = require("./lib/version");
 
@@ -371,13 +371,35 @@ let stopping = false;
 // The out folder of a run that has not begun yet.
 let pending = null;
 
-// Written at once: a pipe can be asynchronous, and the process ends next.
+// Written at once, all of it, as the process ends next: a pipe can be
+// asynchronous, and one that is full answers EAGAIN, where the line was
+// dropped. The rest is written as its reader takes it, for 5 s at most, so
+// a stop is never held longer by a reader that does not read.
+const pause = new Int32Array(new SharedArrayBuffer(4));
 function say(fd, text) {
-  try {
-    fs.writeSync(fd, text);
-  } catch {
-    // Nobody is reading.
+  const bytes = Buffer.from(text);
+  const until = Date.now() + 5000;
+  for (let at = 0; at < bytes.length; ) {
+    try {
+      at += fs.writeSync(fd, bytes, at, bytes.length - at);
+    } catch (err) {
+      // Nobody is reading.
+      if (err.code !== "EAGAIN" || Date.now() > until) return;
+      Atomics.wait(pause, 0, 0, 10);
+    }
   }
+}
+
+// Whether the command line asks for JSON: --json before a -- that ends the
+// options, the words read as readArgv reads them, so a -- that is an
+// option's value, as in --out --, ends nothing.
+function jsonAsked(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--") return false;
+    if (argv[i] === "--json") return true;
+    if (VALUED.has(argv[i]) && argv[i + 1] !== undefined && !/^--[a-z]/.test(argv[i + 1])) i++;
+  }
+  return false;
 }
 
 function stopOnSignals(json) {
@@ -417,7 +439,7 @@ async function main() {
   // the flags after them.
   const params = spellingAt(argv, VALUED) >= 0;
   // Asked for JSON by --json before any --, or by json in the parameters.
-  let json = (argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv).includes("--json");
+  let json = jsonAsked(argv);
   let options;
   try {
     // The parameters as one JSON object, read before any other work: a
@@ -439,15 +461,22 @@ async function main() {
     // stderr after a run made with flags, for the person who typed them.
     if (json) process.stdout.write(toJson({ ok: false, error: err.message }) + "\n");
     process.stderr.write(params ? stated(err.message) : `${stated(err.message)}\n${USAGE}\n`);
-    process.exit(2);
+    // The process ends once what it wrote has left it: process.exit() would
+    // drop a line still waiting on a pipe that is full.
+    process.exitCode = 2;
+    return;
   }
   if (options.help) return void process.stdout.write(`${USAGE}\n`);
   if (options.version) return void process.stdout.write(`${version}\n`);
   stopOnSignals(options.json);
+  // A run that fails ends once what it wrote has left the process, as a
+  // refusal does, with any ffmpeg it left going stopped, so nothing holds
+  // the process past its end.
   const fail = (message, code) => {
     if (options.json) process.stdout.write(toJson({ ok: false, error: message }) + "\n");
     process.stderr.write(`${stated(message)}${code === 2 && !params ? `\n${USAGE}\n` : ""}`);
-    process.exit(code);
+    stopChildren();
+    process.exitCode = code;
   };
   if (options.frames) {
     pending = outDir(options.track, options);

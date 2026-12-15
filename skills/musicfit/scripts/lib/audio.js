@@ -462,6 +462,9 @@ function stopChildren() {
     } catch {
       // Gone already.
     }
+    // A program it started that holds its pipes open holds this process
+    // no longer.
+    for (const pipe of [child.stdin, child.stdout, child.stderr]) if (pipe) pipe.destroy();
   }
   running.clear();
 }

@@ -18,6 +18,7 @@ const { cues: makeCues, analysisCues, fitMarkdown, analysisMarkdown, heldAtCeili
 const { seamsPng } = require("./draw");
 const { claim, begin, sameFile, cuesAt, record, rename } = require("./out");
 const { blocks } = require("./breathe");
+const { cut } = require("./params");
 const version = require("./version");
 
 async function split(interleaved) {
@@ -83,21 +84,25 @@ function files(track, options) {
     if (ADDRESS.test(name) && !fs.existsSync(name)) throw new Error(`Cannot read ${quoted(name)}: musicfit reads files, not addresses, so give it the file saved from that address`);
   }
   const denied = (err) => err.code === "EACCES" || err.code === "EPERM";
+  // Each name cut after 100 characters, as every value a refusal shows is
+  // (see cut() in params.js), and what the system said in words, never its
+  // own message, which holds the whole path.
+  const refused = (name, err) => {
+    const why = err.code === "ENOENT" || err.code === "ENOTDIR" ? "no such file" : denied(err) ? "permission denied" : err.code === "ELOOP" ? "it goes through a loop of links" : err.code === "ENAMETOOLONG" ? "its name is too long" : err.code || err.message;
+    return new Error(`Cannot read ${cut(name)}: ${why}`);
+  };
   for (const name of inputs) {
     let stat;
     try {
       stat = fs.statSync(name);
     } catch (err) {
-      if (err.code === "ENOENT" || err.code === "ENOTDIR") throw new Error(`Cannot read ${name}: no such file`);
-      if (denied(err)) throw new Error(`Cannot read ${name}: permission denied`);
-      throw err;
+      throw refused(name, err);
     }
-    if (stat.isDirectory()) throw new Error(`Cannot read ${name}: it is a folder`);
+    if (stat.isDirectory()) throw new Error(`Cannot read ${cut(name)}: it is a folder`);
     try {
       fs.accessSync(name, fs.constants.R_OK);
     } catch (err) {
-      if (denied(err)) throw new Error(`Cannot read ${name}: permission denied`);
-      throw err;
+      throw refused(name, err);
     }
   }
 }

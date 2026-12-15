@@ -808,7 +808,7 @@ test("a track, a voice or a video that is a folder or may not be read is refused
     const out = path.join(dir, "refused-input");
     const run = spawnSync(process.execPath, [CLI, ...args, "--out", out], { encoding: "utf8" });
     assert.equal(run.status, 1, run.stderr);
-    assert.equal(run.stderr, `musicfit: Cannot read ${input}: ${why}\n`, args.join(" "));
+    assert.equal(run.stderr, `musicfit: Cannot read ${require("../skills/musicfit/scripts/lib/params").cut(input)}: ${why}\n`, args.join(" "));
     assert.ok(!fs.existsSync(out), args.join(" "));
   }
   fs.chmodSync(locked, 0o644);
@@ -961,4 +961,115 @@ test("every line musicfit prints is one line: a name with a line break, an escap
   const absolute = spawnSync(process.execPath, [CLI, fixture("house").file, "--analyze", "--out", whole], { cwd: dir, encoding: "utf8" });
   assert.equal(absolute.status, 0, absolute.stderr);
   assert.equal(absolute.stdout.trimEnd().split("\n").pop(), `Read ${path.join(whole, "FIT.md")} for the details.`);
+});
+
+test("--json is read as the options are read: a -- that is an option's value ends nothing, so a refusal after it is JSON too, and a -- that ends the options ends the search", () => {
+  const run = spawnSync(process.execPath, [CLI, "a.wav", "--out", "--", "--length", "10", "--json", "--bogus"], { cwd: dir, encoding: "utf8" });
+  assert.equal(run.status, 2);
+  assert.deepEqual(JSON.parse(run.stdout), { ok: false, error: "Unknown option: --bogus" });
+  // --json as the value an option cannot take still asks for JSON.
+  const bare = spawnSync(process.execPath, [CLI, "a.wav", "--out", "--json", "--length", "10"], { cwd: dir, encoding: "utf8" });
+  assert.equal(bare.status, 2);
+  assert.deepEqual(JSON.parse(bare.stdout), { ok: false, error: "--out needs a value" });
+  const after = spawnSync(process.execPath, [CLI, "--length", "10", "--", "a.wav", "--json"], { cwd: dir, encoding: "utf8" });
+  assert.equal(after.status, 2);
+  assert.equal(after.stdout, "");
+});
+
+test("a track, a voice or a video refused before any work is named cut after 100 characters, and what the system said of it in words, a loop of links and a name too long among them", { skip: process.platform === "win32" ? "it makes a loop of links" : false }, () => {
+  const { cut } = require("../skills/musicfit/scripts/lib/params");
+  const deep = path.join(dir, "a".repeat(60), "b".repeat(60), "missing.wav");
+  const loop = path.join(dir, "loop-track.wav");
+  fs.symlinkSync(loop, loop);
+  const long = path.join(dir, `${"n".repeat(300)}.wav`);
+  for (const [input, why] of [[deep, "no such file"], [loop, "it goes through a loop of links"], [long, "its name is too long"]]) {
+    for (const args of [[input, "--length", "10"], [fixture("house").file, "--length", "10", "--voice", input]]) {
+      const run = spawnSync(process.execPath, [CLI, ...args, "--out", path.join(dir, "refused-cut")], { cwd: dir, encoding: "utf8" });
+      assert.equal(run.status, 1, run.stderr);
+      assert.equal(run.stderr, `musicfit: Cannot read ${cut(input)}: ${why}\n`);
+    }
+  }
+  assert.ok(cut(deep).endsWith("..."));
+});
+
+// Runs a program with stdout or stderr on a pipe of one page that is full
+// before it starts, sends it SIGTERM once a file is there when one is
+// named, and reads that pipe only a second later, slowly: what came after
+// the filler, and how the program ended.
+const FULL = `
+import fcntl, json, os, signal, subprocess, sys, time
+which, mark = sys.argv[1], sys.argv[2]
+r, w = os.pipe()
+fcntl.fcntl(w, fcntl.F_SETPIPE_SZ, 4096)
+size = fcntl.fcntl(w, fcntl.F_GETPIPE_SZ)
+os.write(w, b"f" * size)
+child = subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, stdout=w if which == "stdout" else subprocess.DEVNULL, stderr=w if which == "stderr" else subprocess.DEVNULL)
+os.close(w)
+if mark != "-":
+    for _ in range(18000):
+        if os.path.exists(mark):
+            break
+        time.sleep(0.01)
+    child.send_signal(signal.SIGTERM)
+time.sleep(1.0)
+out = b""
+while True:
+    chunk = os.read(r, 256)
+    if not chunk:
+        break
+    out += chunk
+    time.sleep(0.002)
+child.wait()
+sys.stdout.write(json.dumps({"code": child.returncode, "filler": out[:size] == b"f" * size, "after": out[size:].decode("utf8", "replace")}))
+`;
+
+test("the last line a run writes leaves the process whole before it ends, on a pipe that is full and read late: a refusal's JSON before any work and a failure's after it, which the process no longer drops by ending at once, and the line of a stop on stderr, which the stop no longer drops when the pipe answers that it is full", { skip: process.platform !== "linux" ? "it sets a pipe's size, as Linux lets it" : false }, (t) => {
+  if (spawnSync("python3", ["-c", "import fcntl; fcntl.F_SETPIPE_SZ"]).status !== 0) {
+    t.diagnostic("no python3 that sets a pipe's size here: not tried");
+    return;
+  }
+  const full = (which, mark, args, env = process.env) => JSON.parse(spawnSync("python3", ["-c", FULL, which, mark, process.execPath, CLI, ...args], { cwd: dir, encoding: "utf8", env, timeout: 300000 }).stdout);
+  const refused = full("stdout", "-", ["a.wav", "--length", "10", "--json", "--bogus"]);
+  assert.deepEqual(refused, { code: 2, filler: true, after: '{"ok":false,"error":"Unknown option: --bogus"}\n' });
+  const missing = path.join(dir, "late-missing.wav");
+  const failed = full("stdout", "-", [missing, "--length", "10", "--json"]);
+  assert.deepEqual(failed, { code: 1, filler: true, after: `${JSON.stringify({ ok: false, error: `Cannot read ${missing}: no such file` })}\n` });
+  // A stop while the run writes, its stderr full of what it said before.
+  const mark = path.join(dir, `late-stop-${process.hrtime.bigint()}`);
+  const fresh = path.join(dir, "late-stopped");
+  const stopped = full("stderr", mark, [fixture("house").file, "--length", "14", "--out", fresh], { ...process.env, FFMPEG_PATH: path.join(__dirname, "fixtures", "slowwav", "ffmpeg"), MUSICFIT_TEST_MARK: mark });
+  assert.equal(stopped.code, -15, JSON.stringify(stopped));
+  assert.ok(stopped.filler);
+  assert.ok(stopped.after.endsWith(`musicfit: stopped, so ${fresh} is as it was\n`), JSON.stringify(stopped.after));
+});
+
+test("a run that fails while an ffmpeg it started is held open by a program of its own ends at once, as nothing of that ffmpeg holds the run past its end", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
+  const root = path.join(dir, "held-open");
+  const pids = path.join(root, "sleeps");
+  // The decode of the track in stereo fails; the one in mono leaves a
+  // program behind that holds that ffmpeg's output open for 30 s.
+  const file = put(root, "bin", `#!/bin/sh
+for arg do
+  [ "$arg" = -version ] && exec "${REAL}" "$@"
+done
+case " $* " in
+  *" -ac 2 "*"f32le"*) echo "made to fail" >&2; exit 1 ;;
+  *" -ac 1 "*) sleep 30 & echo $! >> "${pids}" ;;
+esac
+exec "${REAL}" "$@"
+`);
+  const started = Date.now();
+  const run = spawnSync(process.execPath, [CLI, fixture("house").file, "--length", "10", "--out", path.join(root, "out")], { encoding: "utf8", env: { ...process.env, FFMPEG_PATH: file }, timeout: 60000 });
+  const took = Date.now() - started;
+  for (const pid of fs.existsSync(pids) ? fs.readFileSync(pids, "utf8").split("\n").filter(Boolean) : []) {
+    try {
+      process.kill(Number(pid), "SIGKILL");
+    } catch {
+      // Gone already.
+    }
+  }
+  assert.equal(run.status, 1, run.stderr);
+  assert.ok(fs.existsSync(pids), "the mono decode never ran");
+  assert.ok(took < 15000, `the run ended ${took} ms after it started`);
+  assert.ok(!fs.existsSync(path.join(root, "out")));
 });
