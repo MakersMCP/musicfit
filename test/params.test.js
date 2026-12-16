@@ -1664,13 +1664,52 @@ test("the README's and SKILL.md's parameters are the runs and the refusals they 
   // README's words for the refusals of the parameters and for a name that
   // starts with a dash before --, as the kit gives them.
   const options = read("README.md").replace(/\s+/g, " ");
-  assert.ok(options.includes("a member no option has is refused as an option musicfit does not know, a value an option refuses in the words its flag's refusal uses, and `help`, `version`, a value of another kind and a NUL in words of their own, each with exit code 2 and no usage after it."));
+  assert.ok(options.includes("a member no option has is refused as an option musicfit does not know, a value an option refuses in the words its flag's refusal uses, and `help`, `version`, a value of another kind and a NUL in words of their own, each with exit code 2 and no usage after it,"));
   assert.throws(() => readObject({ wat: 1 }), { message: "Unknown option: --wat" });
   assert.throws(() => readObject({ help: true }), { message: "--help is not an option of the parameters; see musicfit --help" });
   assert.throws(() => readObject({ track: "t.mp3", lufs: true }), { message: "--lufs takes a text or a finite number, not true" });
   assert.ok(options.includes("any other is refused as an option musicfit does not know, but for a lone `-` and a name of a dash and a digit, as `-1.wav`, which are taken as the track."));
   for (const name of ["-", "-1.wav"]) assert.equal(parse([name, "--length", "10"]).track, name);
   assert.throws(() => parse(["-x.wav", "--length", "10"]), { message: "Unknown option: -x.wav" });
+});
+
+test("README and SKILL.md tell each refusal of the parameters as it is: what became of a --params-once file where one was there and nothing where none was, the bounds of its text, a second name, a file written anew, the private name beside it, FAT and exFAT, and that a refusal of the file or its text goes to stderr only; every refusal SKILL.md quotes of the file is words the kit prints", () => {
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  for (const words of [
+    "which `--params-once` reads and, once musicfit takes the parameters, removes before any other work (a file it refuses, as a track given there by mistake, stays as it was, and the refusal says so),",
+    "`--params-once <file>` from a file it removes once it takes the parameters, before any other work, and leaves as it was when it refuses them, as the refusal then says wherever a file was there to leave,",
+    "each with exit code 2 and no usage after it, as are, before the text is parsed, a text that is not UTF-8, anything but an object at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach.",
+    "and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, or on a disk without hard links (FAT, exFAT), where it cannot be linked back, beside it under the private name the refusal gives.",
+    "A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, holds the parameters of a run killed in the instant of their removal, and is safe to remove;",
+    "\"has another name too\" means the file has a second name, a hard link elsewhere or, on NTFS, the short DOS name Windows gives a long name: write the parameters to a new file, or keep this one with `--params`.",
+    "A run that fails once the parameters are taken, as with a track that is not there, says the `--params-once` file was removed.",
+    "but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then.",
+  ]) assert.ok(readme.includes(words), words);
+  assert.doesNotMatch(readme, /removes? before any other work, (so|and `--params)/);
+  const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "musicfit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  for (const words of [
+    "musicfit reads the file and removes it once it takes the parameters, before any other work, so write a new one for each run; a file it refuses stays as it was, and the refusal says so.",
+    '"is not JSON", "is not UTF-8 text", "holds a list", "is nested more than 8 levels deep", "holds more than 64 members" or "holds more than 65,536 values" means its text, to write again;',
+    '"is a link", "belongs to another user", "has another name too", "changed while it was read" or "could not be removed" means the file itself',
+    'Where a refusal of a `--params-once` run says the file "was left as it was" or "was removed", at its end or within it, that is what became of it; one that says neither, as "no such file" or "was taken away while it was read", found no file there to leave, and one that says what was at its name "was left under the name" of a hidden file beside it gives where that is: tell the user.',
+    "A file named `.<name>.params-` and 32 hex digits beside a parameters file (`<name>` its name, or the start of a long one) holds the parameters of a run killed in the instant of their removal: it is safe to remove.",
+    '"has another name too" means the parameters file has a second name, a hard link elsewhere or, on NTFS, its short DOS name: write the parameters to a new file.',
+    "A file left that you did not write, as the user's track or a cues.json given there by mistake, is the user's: never remove it.",
+  ]) assert.ok(skill.includes(words), words);
+  // Every refusal SKILL.md quotes of the file of parameters is words
+  // lib/params.js prints, its bounds and the private name's words written
+  // out.
+  const { DEEPEST, MEMBERS, VALUES } = require("../skills/musicfit/scripts/lib/params");
+  const code = fs
+    .readFileSync(path.join(__dirname, "..", "skills", "musicfit", "scripts", "lib", "params.js"), "utf8")
+    .replace(/\$\{DEEPEST\}/g, DEEPEST)
+    .replace(/\$\{MEMBERS\}/g, MEMBERS)
+    .replace(/\$\{VALUES\.toLocaleString\("en-US"\)\}/g, VALUES.toLocaleString("en-US"))
+    .replace(/\$\{away\}/g, "the name");
+  const bullet = skill.slice(skill.indexOf("A refusal that names `--params-once` or `--params`"), skill.indexOf("is the user's: never remove it."));
+  const quotes = [...bullet.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(quotes.length >= 17, quotes.join(", "));
+  for (const words of quotes) assert.ok(code.includes(words), words);
 });
 
 // I8 of the injection plan, and runs of touch that make RAN if any runs.
