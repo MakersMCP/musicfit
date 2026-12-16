@@ -16,7 +16,7 @@ const out = require("../skills/musicfit/scripts/lib/out");
 const { fit } = require("../skills/musicfit/scripts/lib/fit");
 // A note as FIT.md writes it: on one line, its Markdown escaped, as a
 // folder's path can hold a character Markdown reads.
-const { md } = require("../skills/musicfit/scripts/lib/report");
+const { md, oneLine } = require("../skills/musicfit/scripts/lib/report");
 
 const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
 const FIXTURES = path.join(__dirname, "fixtures");
@@ -1820,4 +1820,123 @@ test("a file and a link named like a dead run's old hidden folder are not its hi
   assert.equal(fs.readFileSync(file, "utf8"), "the user's\n");
   assert.ok(fs.lstatSync(link).isSymbolicLink(), "the link went");
   assert.deepEqual(fs.readdirSync(elsewhere), ["keep.txt"]);
+});
+
+// The escape rule of the train (kit lesson 3.18), all in one name: a CSI
+// that colors and one that clears the screen, a clipboard write (OSC 52), a
+// window title (OSC 0), the 8-bit forms of a CSI and of an OSC, DEL, NEL and
+// a character that turns text around. A file's name may hold each of them.
+const ESC = String.fromCodePoint(0x1b);
+const BEL = String.fromCodePoint(0x07);
+const C1 = (n) => String.fromCodePoint(n);
+const ESCAPE_SET = `${ESC}[31m${ESC}[2J${ESC}]52;c;aGk=${BEL}${ESC}]0;title${BEL}${C1(0x9b)}31m${C1(0x9d)}0;t${C1(0x9c)}${C1(0x7f)}${C1(0x85)}${C1(0x202e)}`;
+// Any of them raw: an escape, a bell, DEL, a C1 control or U+202E.
+const RAW_SET = /[\u001b\u0007\u007f-\u009f\u202e]/u;
+
+test("the escape rule's set in every name musicfit prints or writes, the track's, the voice's, the video's and the folder's, and in the warnings that name the video, is never raw on stdout, on stderr, in cues.json, in FIT.md or in the note of a kept folder: a fit, its JSON, an analysis, a failure and a refusal, each as JSON too, a stop, and a commit that could not put every earlier file back", posix, async () => {
+  const named = (name) => path.join(dir, `${ESCAPE_SET}${name}`);
+  const track = named("track.wav");
+  fs.copyFileSync(fixture("house").file, track);
+  const voice = named("voice.wav");
+  fs.copyFileSync(fixture("voice").file, voice);
+  // A video of 12 s at 25 fps with a tone of its own, kept under the
+  // music, so the warnings name it.
+  const film = named("film.mp4");
+  const made = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "mpeg4", "-c:a", "aac", "-t", "12", film], { encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const clean = (label, text) => assert.doesNotMatch(text, RAW_SET, label);
+  const reports = (folder) => {
+    for (const name of ["cues.json", "FIT.md"]) clean(`${name} of ${JSON.stringify(path.basename(folder))}`, fs.readFileSync(path.join(folder, name), "utf8"));
+  };
+  // A fit with the voice and the video at 30 fps, where the video runs at
+  // 25: its summary and its lines, then its JSON.
+  const fit = (out) => [track, "--length", "12", "--hit", "8", "--voice", voice, "--video", film, "--video-sound", "keep", "--fps", "30", "--out", out];
+  const text = cli(fit(named("fit")));
+  assert.equal(text.status, 0, text.stderr);
+  clean("a fit's summary", text.stdout);
+  clean("a fit's lines", text.stderr);
+  reports(named("fit"));
+  // Each name reads back from cues.json as it is, and warnings name the
+  // video.
+  const cues = JSON.parse(fs.readFileSync(path.join(named("fit"), "cues.json"), "utf8"));
+  assert.equal(cues.track, path.basename(track));
+  assert.equal(cues.video.source, path.basename(film));
+  assert.ok(cues.warnings.filter((w) => w.includes(path.basename(film))).length >= 1, cues.warnings.join("\n"));
+  assert.ok(text.stdout.includes("  Note    "), text.stdout);
+  const json = cli([...fit(named("fit-json")), "--json"]);
+  assert.equal(json.status, 0, json.stderr);
+  clean("a fit's JSON", json.stdout);
+  clean("a fit's stderr with --json", json.stderr);
+  assert.equal(JSON.parse(json.stdout).track, path.basename(track));
+  reports(named("fit-json"));
+  // An analysis.
+  const analysis = cli([track, "--analyze", "--out", named("analysis")]);
+  assert.equal(analysis.status, 0, analysis.stderr);
+  clean("an analysis's summary", analysis.stdout);
+  clean("an analysis's lines", analysis.stderr);
+  reports(named("analysis"));
+  // A failure once the run has begun, and a refusal of the parameters,
+  // each also asked for as JSON.
+  for (const asked of [false, true]) {
+    const failed = cli([track, "--length", "10", "--voice", named("missing.wav"), "--out", named("failed"), ...(asked ? ["--json"] : [])]);
+    assert.equal(failed.status, 1, failed.stderr);
+    const refused = spawnSync(process.execPath, [CLI, "--params", "-"], { encoding: "utf8", input: JSON.stringify({ track, length: `9${ESCAPE_SET}`, out: named("refused"), json: asked }) });
+    assert.equal(refused.status, 2, refused.stderr);
+    for (const [label, r] of [["a failure", failed], ["a refusal", refused]]) {
+      assert.match(r.stderr, /^musicfit: /, label);
+      clean(`${label}'s stderr`, r.stderr);
+      clean(`${label}'s stdout`, r.stdout);
+      if (asked) assert.equal(JSON.parse(r.stdout).ok, false, label);
+      else assert.equal(r.stdout, "", label);
+    }
+  }
+  // A stop while the run reads the video's frame rate, of a run whose
+  // folder is named so, asked for JSON.
+  const mark = path.join(dir, `escape-stop-${process.hrtime.bigint()}`);
+  const child = spawn(process.execPath, [CLI, track, "--length", "300f", "--hit", "200f", "--video", film, "--out", named("stopped"), "--json"], { env: { ...process.env, FFMPEG_PATH: path.join(FIXTURES, "slowprobe", "ffmpeg"), MUSICFIT_TEST_MARK: mark } });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (d) => (stdout += d));
+  child.stderr.on("data", (d) => (stderr += d));
+  const ended = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+  for (let i = 0; i < 3000 && !fs.existsSync(mark); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(fs.existsSync(mark), "the video was never read");
+  child.kill("SIGTERM");
+  const end = await ended;
+  assert.equal(end.signal, "SIGTERM", `${end.code} ${stderr}`);
+  assert.ok(stderr.startsWith("musicfit: stopped, so "), stderr);
+  clean("a stop's stderr", stderr);
+  clean("a stop's JSON", stdout);
+  assert.equal(JSON.parse(stdout).ok, false);
+  // A commit that could put neither its new fitted.wav out nor the earlier
+  // one back: the note of the folder it keeps names the out folder.
+  const { folder } = await commitHeld(`${ESCAPE_SET}held`, { unlink: false });
+  const kept = fs.readdirSync(folder).find((e) => e.startsWith("musicfit-kept-"));
+  assert.ok(kept, "no kept folder");
+  const note = fs.readFileSync(path.join(folder, kept, "musicfit-kept.txt"), "utf8");
+  clean("the kept folder's note", note);
+  assert.ok(note.includes(`Move the earlier files back into ${oneLine(folder)}, then remove this folder.`), note);
+  // The README says so.
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(readme.includes("a character of a name that would act on the terminal or start a line of its own stands as ? there, and the JSON on stdout and cues.json write it as its escape; FIT.md and the note of a kept folder write such a name on one line, the character as ? there too."));
+});
+
+test("a cues.json musicfit 0.2 wrote, whose names hold a character that 0.3 writes as its escape, is still musicfit's own, so a run in its folder replaces its files", () => {
+  const track = path.join(dir, `${C1(0x85)}${C1(0x202e)}old-track.wav`);
+  fs.copyFileSync(fixture("house").file, track);
+  const folder = outDir("sealed-by-0.2");
+  const first = cli([track, "--length", "12", "--out", folder]);
+  assert.equal(first.status, 0, first.stderr);
+  // Its cues.json as 0.2 wrote it: those characters as they are, and its
+  // SHA-256 of that text.
+  const at = path.join(folder, "cues.json");
+  const c = JSON.parse(fs.readFileSync(at, "utf8"));
+  delete c.sha256["cues.json"];
+  c.sha256["cues.json"] = sha256(JSON.stringify(c, null, 2) + "\n");
+  fs.writeFileSync(at, JSON.stringify(c, null, 2) + "\n");
+  assert.ok(fs.readFileSync(at, "utf8").includes(C1(0x202e)));
+  const again = cli([track, "--length", "14", "--out", folder]);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(at, "utf8")).length, 14);
+  assert.doesNotMatch(fs.readFileSync(at, "utf8"), RAW_SET);
 });

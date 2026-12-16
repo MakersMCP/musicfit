@@ -16,6 +16,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { oneLine, toJson } = require("./report");
 
 // The names musicfit writes in its folder.
 const OUTPUTS = ["fitted.wav", "mix.wav", "cues.json", "seams.png", "FIT.md"];
@@ -241,18 +242,24 @@ function pngMaker(at) {
 
 const hash = (text) => crypto.createHash("sha256").update(text).digest("hex");
 
-// cues.json as musicfit writes it.
-const cuesText = (c) => JSON.stringify(c, null, 2) + "\n";
+// cues.json as musicfit writes it: each character of a name or a warning
+// that acts on a terminal or hides in text written as its escape (see
+// toJson in report.js), as a person may cat the file and an assistant
+// reads it, and JSON.stringify writes DEL, the C1 controls and the
+// characters that turn text around as they are.
+const cuesText = (c) => toJson(c, 2) + "\n";
 
 // Whether a cues.json is as musicfit wrote it: its SHA-256 is of the text
 // it had before that entry was added, which reading it and writing it again
-// gives back, whatever line ends it has now.
+// gives back, whatever line ends it has now. musicfit 0.2 wrote the
+// characters toJson escapes as they are, so a cues.json of 0.2 whose names
+// hold one is its own by that text.
 function sealed(c) {
   const own = c.sha256["cues.json"];
   if (typeof own !== "string") return false;
   const copy = JSON.parse(JSON.stringify(c));
   delete copy.sha256["cues.json"];
-  return hash(cuesText(copy)) === own;
+  return hash(cuesText(copy)) === own || hash(JSON.stringify(copy, null, 2) + "\n") === own;
 }
 
 // A file's SHA-256, read a block at a time without following a link or
@@ -853,11 +860,14 @@ function keep(state, earlierStuck, newStuck) {
     // Kept along with them.
   }
   const note = path.join(state.work, KEPT);
+  // The folder on one line, each character of its name that would act on a
+  // terminal as ?, as a person may cat the note (see oneLine in report.js).
+  const dir = oneLine(state.dir);
   const lines = [
-    `A musicfit run could not put its new files in ${state.dir}, nor every earlier file back. These earlier files are in .old here:`,
-    ...earlierStuck.map((name) => `  .old/${name}, which belongs in ${state.dir} as ${name}`),
-    ...(newStuck.length ? [`In ${state.dir}, ${and(newStuck)} ${newStuck.length === 1 ? "is" : "are"} that run's new ${newStuck.length === 1 ? "file" : "files"}: remove ${newStuck.length === 1 ? "it" : "them"} first.`] : []),
-    `Move the earlier files back into ${state.dir}, then remove this folder. musicfit leaves it alone.`,
+    `A musicfit run could not put its new files in ${dir}, nor every earlier file back. These earlier files are in .old here:`,
+    ...earlierStuck.map((name) => `  .old/${name}, which belongs in ${dir} as ${name}`),
+    ...(newStuck.length ? [`In ${dir}, ${and(newStuck)} ${newStuck.length === 1 ? "is" : "are"} that run's new ${newStuck.length === 1 ? "file" : "files"}: remove ${newStuck.length === 1 ? "it" : "them"} first.`] : []),
+    `Move the earlier files back into ${dir}, then remove this folder. musicfit leaves it alone.`,
   ];
   try {
     fs.writeFileSync(note, lines.join("\n") + "\n");
