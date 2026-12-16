@@ -10,7 +10,7 @@ const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 const { parse, check, parseTime, parseFps } = require("../skills/musicfit/scripts/musicfit");
 const { quoted } = require("../skills/musicfit/scripts/lib/audio");
-const { fixture, dir } = require("./helpers");
+const { fixture, dir, FULL } = require("./helpers");
 const { REFUSALS, NOT_NUMBERS, NUMBER_FLAGS } = require("./cases");
 
 const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
@@ -996,37 +996,6 @@ test("a track, a voice or a video refused before any work is named cut after 100
   }
   assert.ok(cut(deep).endsWith("..."));
 });
-
-// Runs a program with stdout or stderr on a pipe of one page that is full
-// before it starts, sends it SIGTERM once a file is there when one is
-// named, and reads that pipe only a second later, slowly: what came after
-// the filler, and how the program ended.
-const FULL = `
-import fcntl, json, os, signal, subprocess, sys, time
-which, mark = sys.argv[1], sys.argv[2]
-r, w = os.pipe()
-fcntl.fcntl(w, fcntl.F_SETPIPE_SZ, 4096)
-size = fcntl.fcntl(w, fcntl.F_GETPIPE_SZ)
-os.write(w, b"f" * size)
-child = subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, stdout=w if which == "stdout" else subprocess.DEVNULL, stderr=w if which == "stderr" else subprocess.DEVNULL)
-os.close(w)
-if mark != "-":
-    for _ in range(18000):
-        if os.path.exists(mark):
-            break
-        time.sleep(0.01)
-    child.send_signal(signal.SIGTERM)
-time.sleep(1.0)
-out = b""
-while True:
-    chunk = os.read(r, 256)
-    if not chunk:
-        break
-    out += chunk
-    time.sleep(0.002)
-child.wait()
-sys.stdout.write(json.dumps({"code": child.returncode, "filler": out[:size] == b"f" * size, "after": out[size:].decode("utf8", "replace")}))
-`;
 
 test("the last line a run writes leaves the process whole before it ends, on a pipe that is full and read late: a refusal's JSON before any work and a failure's after it, which the process no longer drops by ending at once, and the line of a stop on stderr, which the stop no longer drops when the pipe answers that it is full", { skip: process.platform !== "linux" ? "it sets a pipe's size, as Linux lets it" : false }, (t) => {
   if (spawnSync("python3", ["-c", "import fcntl; fcntl.F_SETPIPE_SZ"]).status !== 0) {

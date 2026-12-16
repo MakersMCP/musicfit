@@ -142,4 +142,35 @@ function paramsOf(args) {
   return p;
 }
 
-module.exports = { fixture, outDir, matched, dir, paramsOf };
+// Runs a program with stdout or stderr on a pipe of one page that is full
+// before it starts, sends it SIGTERM once a file is there when one is
+// named, and reads that pipe only a second later, or the seconds FULL_WAIT
+// gives, slowly: what came after the filler, and how the program ended.
+const FULL = `
+import fcntl, json, os, signal, subprocess, sys, time
+which, mark = sys.argv[1], sys.argv[2]
+r, w = os.pipe()
+fcntl.fcntl(w, fcntl.F_SETPIPE_SZ, 4096)
+size = fcntl.fcntl(w, fcntl.F_GETPIPE_SZ)
+os.write(w, b"f" * size)
+child = subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, stdout=w if which == "stdout" else subprocess.DEVNULL, stderr=w if which == "stderr" else subprocess.DEVNULL)
+os.close(w)
+if mark != "-":
+    for _ in range(18000):
+        if os.path.exists(mark):
+            break
+        time.sleep(0.01)
+    child.send_signal(signal.SIGTERM)
+time.sleep(float(os.environ.get("FULL_WAIT", "1")))
+out = b""
+while True:
+    chunk = os.read(r, 256)
+    if not chunk:
+        break
+    out += chunk
+    time.sleep(0.002)
+child.wait()
+sys.stdout.write(json.dumps({"code": child.returncode, "filler": out[:size] == b"f" * size, "after": out[size:].decode("utf8", "replace")}))
+`;
+
+module.exports = { fixture, outDir, matched, dir, paramsOf, FULL };

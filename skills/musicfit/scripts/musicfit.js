@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 "use strict";
 
-const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { fit, files, outDir } = require("./lib/fit");
@@ -92,7 +91,7 @@ const PATH_MOST = 4096;
 // length, and would have held a run given 64 MiB of them in the parameters
 // for weeks.
 const WORD_MOST = 100;
-const { cut, cutJson } = require("./lib/params");
+const { cut, cutJson, writeAll } = require("./lib/params");
 
 // A value as an option's pattern reads it, or null past WORD_MOST.
 const word = (value) => {
@@ -371,24 +370,13 @@ let stopping = false;
 // The out folder of a run that has not begun yet.
 let pending = null;
 
-// Written at once, all of it, as the process ends next: a pipe can be
-// asynchronous, and one that is full answers EAGAIN, where the line was
-// dropped. The rest is written as its reader takes it, for 5 s at most, so
-// a stop is never held longer by a reader that does not read.
-const pause = new Int32Array(new SharedArrayBuffer(4));
-function say(fd, text) {
-  const bytes = Buffer.from(text);
-  const until = Date.now() + 5000;
-  for (let at = 0; at < bytes.length; ) {
-    try {
-      at += fs.writeSync(fd, bytes, at, bytes.length - at);
-    } catch (err) {
-      // Nobody is reading.
-      if (err.code !== "EAGAIN" || Date.now() > until) return;
-      Atomics.wait(pause, 0, 0, 10);
-    }
-  }
-}
+// Written whole at once, as the process ends next: a pipe that is full,
+// as a reader that reads slowly leaves it, answers EAGAIN, and writeAll()
+// writes on as the reader takes it, giving up once it has taken nothing for
+// 10 s, so a stop is never held without end by a reader that does not read
+// (lib/params.js). An error but EAGAIN, as when nobody reads any more, ends
+// the writing.
+const say = (fd, text) => writeAll(fd, text);
 
 // Whether the command line asks for JSON: --json before a -- that ends the
 // options, the words read as readArgv reads them, so a -- that is an
@@ -432,8 +420,22 @@ function stopOnSignals(json) {
 const stated = (message) => `musicfit: ${oneLine(message)}\n`;
 
 async function main() {
+  // First, before any write: when a write to stdout or stderr fails, as
+  // when whatever reads it went away (EPIPE: a pipe into head or true), a
+  // terminal was closed (EIO) or the disk is full (ENOSPC, /dev/full), the
+  // run goes on quietly to its end, and ends with its own exit code,
+  // instead of failing half way in Node's trace of an unhandled error.
+  // Touching both streams also makes a pipe's descriptor not wait, as
+  // writeAll() needs to give up on a reader that never reads
+  // (lib/params.js).
+  let quiet = false;
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", () => {
+      quiet = true;
+    });
+  }
   const argv = process.argv.slice(2);
-  const { spellingAt, paramsForm, readParams } = require("./lib/params");
+  const { spellingAt, paramsForm, takeParams, removedWords } = require("./lib/params");
   // A run made with one of the parameters' spellings, which a program or an
   // assistant writes: its refusals come as one line, without the usage of
   // the flags after them.
@@ -441,15 +443,20 @@ async function main() {
   // Asked for JSON by --json before any --, or by json in the parameters.
   let json = jsonAsked(argv);
   let options;
+  let form = null;
   try {
-    // The parameters as one JSON object, read before any other work: a
-    // --params-once file is gone before any folder is looked at and before
-    // any program starts.
-    const form = paramsForm(argv, VALUED);
+    // The parameters as one JSON object, read and taken before any other
+    // work: a --params-once file goes once they are taken, before any file
+    // or folder is looked at and before any program starts, and stays where
+    // musicfit refuses them (lib/params.js takeParams()). Every check here
+    // is of a value's form; the track, the voice, the video and the folder
+    // are looked at once the parameters are taken.
+    form = paramsForm(argv, VALUED);
     if (form) {
-      const object = await readParams(form);
-      json = object.json === true;
-      options = build(readObject(object));
+      options = await takeParams(form, (object) => {
+        json = object.json === true;
+        return build(readObject(object));
+      });
     } else {
       const r = readArgv(argv);
       json = r.switches.has("json");
@@ -459,6 +466,7 @@ async function main() {
     // Asked for JSON, a caller reading stdout gets it for a wrong argument
     // too, as for any other failure. The usage of the flags follows on
     // stderr after a run made with flags, for the person who typed them.
+    // A refusal of a --params-once run says what became of its file.
     if (json) process.stdout.write(toJson({ ok: false, error: err.message }) + "\n");
     process.stderr.write(params ? stated(err.message) : `${stated(err.message)}\n${USAGE}\n`);
     // The process ends once what it wrote has left it: process.exit() would
@@ -468,13 +476,21 @@ async function main() {
   }
   if (options.help) return void process.stdout.write(`${USAGE}\n`);
   if (options.version) return void process.stdout.write(`${version}\n`);
+  // The signals stop the run from here on, once the parameters are taken:
+  // takeParams() holds SIGINT, SIGTERM and SIGHUP across the removal of a
+  // --params-once file, and sends the first that came again once it is
+  // over, which a listener there before would hear twice.
   stopOnSignals(options.json);
+  // With --json, no progress lines: stdout's JSON is what a program reads.
+  if (options.json) quiet = true;
   // A run that fails ends once what it wrote has left the process, as a
   // refusal does, with any ffmpeg it left going stopped, so nothing holds
-  // the process past its end.
+  // the process past its end. A --params-once file was removed once its
+  // parameters were taken, and the words say so.
   const fail = (message, code) => {
-    if (options.json) process.stdout.write(toJson({ ok: false, error: message }) + "\n");
-    process.stderr.write(`${stated(message)}${code === 2 && !params ? `\n${USAGE}\n` : ""}`);
+    const said = removedWords(message, form);
+    if (options.json) process.stdout.write(toJson({ ok: false, error: said }) + "\n");
+    process.stderr.write(`${stated(said)}${code === 2 && !params ? `\n${USAGE}\n` : ""}`);
     stopChildren();
     process.exitCode = code;
   };
@@ -497,7 +513,10 @@ async function main() {
     }
   }
   try {
-    const result = await fit(options.track, { ...options, log: options.json ? () => {} : (line) => process.stderr.write(`${oneLine(line)}\n`) });
+    const log = (line) => {
+      if (!quiet) process.stderr.write(`${oneLine(line)}\n`);
+    };
+    const result = await fit(options.track, { ...options, log });
     process.stdout.write(options.json ? toJson(result.cues, 2) + "\n" : summary(result) + "\n");
   } catch (err) {
     // When the whole process group is stopped, as with Ctrl-C, ffmpeg can
@@ -510,6 +529,8 @@ async function main() {
   }
 }
 
-if (require.main === module) main();
+// The process ends once main's last words are written, or 10 s after the
+// reader last took any of them (lib/params.js endInTime()).
+if (require.main === module) main().finally(() => require("./lib/params").endInTime());
 
 module.exports = { parse, readArgv, readObject, build, check, parseTime, parseFps, summary };
