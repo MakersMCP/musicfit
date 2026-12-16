@@ -518,12 +518,16 @@ test("a file --params-once refuses is left as it was, byte for byte, and the ref
 
 // The most of the thread's own time (kit lessons 8.17) a kit process may
 // take to refuse 60 MB of parameters before JSON.parse, where JSON.parse
-// took 9 s to 27 s: 0.35 s to 0.75 s on an EPYC 7453, and about 1.8 times
-// as much on GitHub's slowest runners, as reframekit's pass over escaped
-// quotes took 0.27 s on ubuntu-22.04 against 0.15 s.
-const REFUSAL_MS = 3000;
+// took 9 s to 27 s: 0.35 s to 0.75 s on an EPYC 7453; 0.27 s to 0.51 s in
+// infernevm:22.04 under Docker Desktop with four test files at once, and
+// 3.01 s there once for the brackets inside a string, in a release suite
+// run beside other suites on the machine; and about 1.8 times as much on
+// GitHub's slowest runners as on the EPYC, as reframekit's pass over
+// escaped quotes took 0.27 s on ubuntu-22.04 against 0.15 s. Each case
+// writes its measure as a diagnostic of its test.
+const REFUSAL_MS = 10000;
 
-test("a text nested more than 8 levels deep is refused before JSON.parse meets it, by one pass that skips each string with its escapes: 60 MB of brackets is refused within 3 s of the thread's time and a heap of 256 MB, where JSON.parse took 15 s and 3.2 GB, and as much inside a string passes that pass", () => {
+test("a text nested more than 8 levels deep is refused before JSON.parse meets it, by one pass that skips each string with its escapes: 60 MB of brackets is refused within 10 s of the thread's time and a heap of 256 MB, where JSON.parse took 15 s and 3.2 GB, and as much inside a string passes that pass", (t) => {
   const { outOfBounds, DEEPEST } = require("../skills/musicfit/scripts/lib/params");
   assert.equal(DEEPEST, 8);
   for (const [text, deep] of [
@@ -556,12 +560,13 @@ test("a text nested more than 8 levels deep is refused before JSON.parse meets i
     assert.equal(r.status, 2, `${said}\n${r.stderr.slice(0, 600)}`);
     assert.equal(r.stderr, `musicfit: ${said}\n`);
     const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+    t.diagnostic(`${said.slice(0, 50)}: ${Math.round(ms)} ms of the thread, ${Math.round(rss / 1048576)} MiB`);
     assert.ok(ms < REFUSAL_MS, `${said}: ${ms} ms`);
     assert.ok(rss < 512 * 1048576, `${said}: ${rss} bytes`);
   }
 });
 
-test("an object of more than 64 members is refused before JSON.parse meets it, by the same pass, which counts the colons on its first level: 5.2 million members in 60 MB are refused within 3 s of the thread's time and a heap of 256 MB, where JSON.parse and the check of each member took 27 s and 1.56 GB, and an object of 64 members is still read", () => {
+test("an object of more than 64 members is refused before JSON.parse meets it, by the same pass, which counts the colons on its first level: 5.2 million members in 60 MB are refused within 10 s of the thread's time and a heap of 256 MB, where JSON.parse and the check of each member took 27 s and 1.56 GB, and an object of 64 members is still read", (t) => {
   const { outOfBounds, MEMBERS } = require("../skills/musicfit/scripts/lib/params");
   assert.equal(MEMBERS, 64);
   const object = (n) => `{${Array.from({ length: n }, (_, i) => `"m${i}": {"a": 1, "b": [1, 2], "c": "x:y"}`).join(", ")}}`;
@@ -584,6 +589,7 @@ test("an object of more than 64 members is refused before JSON.parse meets it, b
     assert.equal(r.status, 2, r.stderr.slice(0, 600));
     assert.equal(r.stderr, `musicfit: --params ${asNamed(file)} holds more than 64 members, more than any parameters have\n`);
     const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+    t.diagnostic(`5.2 million members: ${Math.round(ms)} ms of the thread, ${Math.round(rss / 1048576)} MiB`);
     assert.ok(ms < REFUSAL_MS, `${ms} ms`);
     assert.ok(rss < 512 * 1048576, `${rss} bytes`);
   } finally {
@@ -1248,7 +1254,7 @@ test("params.js says at its top what a kit gives it, (a) to (h), so another kit 
   assert.equal(notFile(fs.lstatSync("/dev/null", { bigint: true })), "a device");
 });
 
-test("anything but an object at the top of the parameters is refused at once, and the whole text holds at most 65,536 values, before JSON.parse: the verify's five shapes of 60 MB, a list of 20 million empty objects, an object holding 5.2 million members, one holding such a list, a list of 30 million numbers and an object holding one, and a string of 30 million escaped quotes, are each refused in words within 3 s of the thread's time and a heap of 256 MB, where they took up to 22 s and 1.9 GB, and the pass over the quotes walks them with a handful of calls of indexOf", () => {
+test("anything but an object at the top of the parameters is refused at once, and the whole text holds at most 65,536 values, before JSON.parse: the verify's five shapes of 60 MB, a list of 20 million empty objects, an object holding 5.2 million members, one holding such a list, a list of 30 million numbers and an object holding one, and a string of 30 million escaped quotes, are each refused in words within 10 s of the thread's time and a heap of 256 MB, where they took up to 22 s and 1.9 GB, and the pass over the quotes walks them with a handful of calls of indexOf", (t) => {
   const { outOfBounds, VALUES } = require("../skills/musicfit/scripts/lib/params");
   assert.equal(VALUES, 65536);
   // The values JSON.parse makes: 65,536 are taken, one more is not.
@@ -1277,6 +1283,7 @@ test("anything but an object at the top of the parameters is refused at once, an
     assert.equal(r.status, 2, `${name}\n${r.stderr.slice(0, 600)}`);
     assert.equal(r.stderr, `musicfit: ${stdin} ${words}\n`, name);
     const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+    t.diagnostic(`${name}: ${Math.round(ms)} ms of the thread, ${Math.round(rss / 1048576)} MiB`);
     assert.ok(ms < REFUSAL_MS, `${name}: ${ms} ms`);
     assert.ok(rss < 512 * 1048576, `${name}: ${rss} bytes`);
   }
@@ -1284,14 +1291,16 @@ test("anything but an object at the top of the parameters is refused at once, an
   // walks the string from its first backslash, where going from quote to
   // quote by indexOf took a call for each quote and 0.4 s to 0.55 s: the
   // calls are counted, as that work does not change with the machine, and
-  // the pass is held within a second of the thread's own time (0.11 s to
-  // 0.16 s on an EPYC 7453, 0.27 s for reframekit on GitHub's ubuntu-22.04
-  // runner).
+  // the pass is held within 3 s of the thread's own time, with the same room
+  // as the refusals above (0.11 s to 0.16 s on an EPYC 7453, 0.13 s in
+  // infernevm:22.04 with four test files at once, 0.27 s for reframekit on
+  // GitHub's ubuntu-22.04 runner).
   const quotes = `{"track": "${'\\"'.repeat(30e6)}"}`;
   const before = process.threadCpuUsage();
   assert.equal(outOfBounds(quotes), null);
   const spent = process.threadCpuUsage(before);
-  assert.ok((spent.user + spent.system) / 1000 < 1000, `the pass: ${(spent.user + spent.system) / 1000} ms`);
+  t.diagnostic(`the pass over 30 million escaped quotes: ${Math.round((spent.user + spent.system) / 1000)} ms of the thread`);
+  assert.ok((spent.user + spent.system) / 1000 < 3000, `the pass: ${(spent.user + spent.system) / 1000} ms`);
   const { indexOf } = String.prototype;
   let calls = 0;
   String.prototype.indexOf = function (...args) {
@@ -1311,6 +1320,7 @@ test("anything but an object at the top of the parameters is refused at once, an
   assert.equal(r.status, 2, r.stderr.slice(0, 600));
   assert.equal(r.stderr, `musicfit: The track's name is 30000000 bytes, longer than any file's path: ${'"'.repeat(100)}...\n`);
   const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+  t.diagnostic(`30 million escaped quotes refused: ${Math.round(ms)} ms of the thread, ${Math.round(rss / 1048576)} MiB`);
   assert.ok(ms < REFUSAL_MS, `escaped quotes: ${ms} ms`);
   assert.ok(rss < 512 * 1048576, `escaped quotes: ${rss} bytes`);
 });
@@ -1790,8 +1800,21 @@ const MEMBERS = ["track", "length", "hit", "drop", "fade", "fps", "duck", "lufs"
 // reads in a refusal's JSON as in its text, so a JSON run of it tells no
 // more, but for the track and --out, whose JSON names what was taken.
 const plain = (value) => (Array.isArray(value) ? value : [value]).every((v) => /^[\x20-\x7e]{0,1000}$/.test(v) && !/["\\]/.test(v));
+// Where the runs start: a folder of the test's own, as deep in it as the
+// set's longest climb, so a name such as ../../etc/passwd names a file of
+// the test's tree, which is not there, wherever the system keeps its
+// temporary folders. From a test folder in /tmp, as on GitHub's runners
+// and in Docker with TMPDIR=/tmp, it named the system's /etc/passwd, and
+// the run read it with ffmpeg.
+const CLIMB = Math.max(...HOSTILE.map((v) => /^(?:\.\.\/)*/.exec(v)[0].length / 3));
+const HOSTILE_HOME = path.join(dir, "hostile-runs", ...Array.from({ length: CLIMB }, (_, i) => `level-${i + 1}`));
 
-test("the hostile set of I8 in every member of the parameters, the track as a list too: none is taken for an option, none runs anything, none reaches the terminal raw, in a refusal's text and in its JSON, and the run does no work", async () => {
+test("the hostile set of I8 in every member of the parameters, the track as a list too: none is taken for an option, none runs anything, none reaches the terminal raw, in a refusal's text and in its JSON, and the run does no work, at any depth of the test's folder", async () => {
+  // Every climb of the set stays in the test's own tree.
+  fs.mkdirSync(HOSTILE_HOME, { recursive: true });
+  const tree = path.join(dir, "hostile-runs");
+  assert.ok(CLIMB >= 2, `the set's longest climb is ${CLIMB}`);
+  for (const value of HOSTILE.filter((v) => v.startsWith("../"))) assert.ok(path.resolve(HOSTILE_HOME, value).startsWith(`${tree}${path.sep}`), value);
   const jobs = [];
   for (const member of MEMBERS) {
     // A track no run finds, so each run ends before any work: a member that
@@ -1802,7 +1825,7 @@ test("the hostile set of I8 in every member of the parameters, the track as a li
     for (const value of values) {
       for (const json of member === "track" || member === "out" || !plain(value) ? [false, true] : [false]) {
         const params = { ...base, [member]: value, ...(json && member !== "json" ? { json: true } : {}) };
-        jobs.push(async () => ({ member, value, json, r: await runAsync(["--params", "-"], { input: JSON.stringify(params) }) }));
+        jobs.push(async () => ({ member, value, json, r: await runAsync(["--params", "-"], { input: JSON.stringify(params), cwd: HOSTILE_HOME }) }));
       }
     }
   }
@@ -1835,6 +1858,7 @@ test("the hostile set of I8 in every member of the parameters, the track as a li
   for (const member of ["track", "voice", "video", "out"]) assert.ok(done.some((d) => d.member === member && d.r.status === 1), member);
   // And no folder was made for a run.
   assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith("musicfit-") || name.startsWith(".musicfit-")), []);
+  assert.deepEqual(fs.readdirSync(tree, { recursive: true }).filter((name) => /(^|[\\/])\.?musicfit-/.test(name)), []);
 });
 
 // Every 50 ms, each process this user may read: a canary in its command
