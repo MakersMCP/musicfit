@@ -316,6 +316,41 @@ test("on Windows an FFMPEG_PATH that names a file with no extension is said to h
   }
 });
 
+test("on Windows an ffmpeg.cmd and an ffmpeg.bat on PATH, which Node.js starts only through a shell, are passed over for the ffmpeg.exe in a later folder, and where no such file comes after them no ffmpeg is found, on PATH or beside a whole FFMPEG_PATH with no extension", posix, async () => {
+  // Windows as this system plays it, with stand-ins its shell runs: those of
+  // the .cmd and the .bat would answer as ffmpeg does, and note that they ran.
+  const { ready } = require("../skills/musicfit/scripts/lib/audio");
+  const real = process.env.FFMPEG_PATH ? path.resolve(process.env.FFMPEG_PATH) : spawnSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).stdout.trim();
+  const root = outDir("shell-only");
+  const ran = path.join(root, "ran");
+  const answers = `#!/bin/sh\nexec "${real}" "$@"\n`;
+  for (const [folder, name, text] of [["wrapped", "ffmpeg.cmd", `#!/bin/sh\necho cmd >> '${ran}'\nexec "${real}" "$@"\n`], ["wrapped", "ffmpeg.bat", `#!/bin/sh\necho bat >> '${ran}'\nexec "${real}" "$@"\n`], ["own", "ffmpeg.exe", answers]]) {
+    fs.mkdirSync(path.join(root, folder), { recursive: true });
+    fs.writeFileSync(path.join(root, folder, name), text, { mode: 0o755 });
+  }
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const { FFMPEG_PATH, PATH, PATHEXT } = process.env;
+  const get = "brew install ffmpeg, sudo apt install ffmpeg or winget install ffmpeg";
+  try {
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    process.env.PATHEXT = ".COM;.EXE;.BAT;.CMD";
+    delete process.env.FFMPEG_PATH;
+    process.env.PATH = [path.join(root, "wrapped"), path.join(root, "own")].join(path.delimiter);
+    assert.equal(await ready(), path.join(root, "own", "ffmpeg.exe"));
+    process.env.PATH = path.join(root, "wrapped");
+    await assert.rejects(ready(), { message: `musicfit needs ffmpeg. Install it (${get}) or set FFMPEG_PATH to it.` });
+    process.env.FFMPEG_PATH = path.join(root, "wrapped", "ffmpeg");
+    await assert.rejects(ready(), { message: `musicfit needs ffmpeg, and FFMPEG_PATH points to ${process.env.FFMPEG_PATH}, where there is none. Set FFMPEG_PATH to an ffmpeg, or unset it and install one (${get}).` });
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    for (const [name, value] of Object.entries({ FFMPEG_PATH, PATH, PATHEXT })) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  assert.ok(!fs.existsSync(ran), fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "");
+});
+
 test("a call in a folder that is not there is not taken for an ffmpeg that cannot start", async () => {
   const { run } = require("../skills/musicfit/scripts/lib/audio");
   const gone = path.join(outDir("no-such-folder"), "inside");

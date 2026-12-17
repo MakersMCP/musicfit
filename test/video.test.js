@@ -2029,13 +2029,13 @@ test("a sound stream two programs of an MPEG-TS share, which ffmpeg lists under 
   assert.equal(cuesOf(out).video.sound, "keep");
 });
 
-test("the run's own files are read by their names from their own folder, so an out folder with a % in its name, which the hosted ffmpeg refuses as an input, ends well; a relative FFMPEG_PATH still finds that ffmpeg", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, async () => {
+test("the run's own files are read by their names from their own folder, so an out folder with a % in its name, which the hosted ffmpeg refuses as an input, ends well", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, async () => {
   const { file } = fixture("house");
   const repo = path.resolve(__dirname, "..");
   // There already, so the run's hidden folder is inside it.
   const out = at("yüzde 100% fit");
   fs.mkdirSync(out);
-  const run = spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--video", film("mute"), "--out", out], { cwd: repo, encoding: "utf8", env: { ...process.env, FFMPEG_PATH: path.join("test", "fixtures", "nopercent", "ffmpeg") } });
+  const run = spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--video", film("mute"), "--out", out], { cwd: repo, encoding: "utf8", env: { ...process.env, FFMPEG_PATH: path.join(repo, "test", "fixtures", "nopercent", "ffmpeg") } });
   assert.equal(run.status, 0, run.stderr);
   const heard = await measureFile(path.join(out, "video.mp4"));
   assert.ok(Number.isFinite(heard.integrated), "video.mp4 has no sound");
@@ -2060,21 +2060,24 @@ function throughLink(name) {
   return root;
 }
 
-test("an ffmpeg found through a relative entry of PATH is found by every call, also those that run in the out folder", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
+test("an ffmpeg in a folder that only a relative entry of PATH names is never found, as that entry is read from the folder a program starts in (lib/program.js), and the same folder named whole is", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
   const { file } = fixture("house");
-  // A folder PATH names from where musicfit starts.
   standIn(at("relative-bin"));
   const { FFMPEG_PATH, ...rest } = process.env;
-  const run = spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--video", film("mute"), "--out", at("relative-path-fit")], { cwd: dir, encoding: "utf8", env: { ...rest, PATH: `no-such-folder${path.delimiter}relative-bin` } });
-  assert.equal(run.status, 0, run.stderr);
-  assert.ok(fs.existsSync(at("relative-path-fit/video.mp4")));
+  const relative = spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--video", film("mute"), "--out", at("relative-path-fit")], { cwd: dir, encoding: "utf8", env: { ...rest, PATH: `no-such-folder${path.delimiter}relative-bin` } });
+  assert.equal(relative.status, 1, relative.stderr);
+  assert.equal(relative.stderr, "musicfit: musicfit needs ffmpeg. Install it (brew install ffmpeg, sudo apt install ffmpeg or winget install ffmpeg) or set FFMPEG_PATH to it.\n");
+  assert.ok(!fs.existsSync(at("relative-path-fit")));
+  const whole = spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--video", film("mute"), "--out", at("whole-path-fit")], { cwd: dir, encoding: "utf8", env: { ...rest, PATH: at("relative-bin") } });
+  assert.equal(whole.status, 0, whole.stderr);
+  assert.ok(fs.existsSync(at("whole-path-fit/video.mp4")));
 });
 
-test("an entry of PATH that goes through a link and up again keeps naming its folder for the calls that run in the out folder, absolute or relative", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
+test("a whole entry of PATH that goes through a link and up again keeps naming its folder for the calls that run in the out folder", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
   const { file } = fixture("house");
   const root = throughLink("path-through-link");
   const { FFMPEG_PATH, ...rest } = process.env;
-  for (const [kind, entry] of [["absolute", `${root}/X/link/../bin`], ["relative", "X/link/../bin"]]) {
+  for (const [kind, entry] of [["absolute", `${root}/X/link/../bin`]]) {
     const out = at(`path-through-link-${kind}`);
     const run = spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--video", film("mute"), "--out", out], { cwd: root, encoding: "utf8", env: { ...rest, PATH: entry } });
     assert.equal(run.status, 0, `${kind}: ${run.stderr}`);
@@ -2086,45 +2089,12 @@ test("off Windows a variable named path before PATH changes nothing, as the syst
   const { file } = fixture("house");
   standIn(at("lower-path-bin"));
   const { FFMPEG_PATH, PATH, ...rest } = process.env;
-  const run = spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--video", film("mute"), "--out", at("lower-path-fit")], { cwd: dir, encoding: "utf8", env: { path: "/no-such-folder", ...rest, PATH: "lower-path-bin" } });
+  const run = spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--video", film("mute"), "--out", at("lower-path-fit")], { cwd: dir, encoding: "utf8", env: { path: "/no-such-folder", ...rest, PATH: at("lower-path-bin") } });
   assert.equal(run.status, 0, run.stderr);
   assert.ok(fs.existsSync(at("lower-path-fit/video.mp4")));
 });
 
-test("a call run in another folder gets PATH with each relative entry put after the folder musicfit started in, and every absolute one as it was", { skip: process.platform === "win32" ? "this reads the POSIX rules" : false }, () => {
-  const { fromHere } = require("../skills/musicfit/scripts/lib/audio");
-  const here = process.cwd();
-  const saved = process.env.PATH;
-  try {
-    process.env.PATH = `/opt/link/../bin::rel:./dot:a/link/../up:"/quoted"`;
-    assert.equal(fromHere().PATH, `/opt/link/../bin:${here}:${here}/rel:${here}/dot:${here}/a/link/../up:${here}/"/quoted"`);
-    delete process.env.PATH;
-    assert.equal(fromHere(), process.env, "no PATH is no PATH");
-  } finally {
-    process.env.PATH = saved;
-  }
-});
-
-test("on Windows a PATH entry in quotes is read without them, one with a ; inside them stays whole, an empty one is passed over, and the variable is found in any case", () => {
-  const { fromHere } = require("../skills/musicfit/scripts/lib/audio");
-  const platform = Object.getOwnPropertyDescriptor(process, "platform");
-  const saved = process.env.PATH;
-  const left = [`"C:\\Program Files\\ffmpeg\\bin"`, "D:\\tools", "", `'E:\\a;b'`, `"F:\\c;d"`, "\\\\server\\share\\bin"];
-  try {
-    delete process.env.PATH;
-    process.env.Path = [...left, "rel", `"in quotes"`].join(";");
-    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
-    assert.equal(fromHere().Path, [...left, path.resolve("rel"), path.resolve("in quotes")].join(";"));
-    delete process.env.Path;
-    assert.equal(fromHere(), process.env, "no PATH is no PATH");
-  } finally {
-    Object.defineProperty(process, "platform", platform);
-    delete process.env.Path;
-    process.env.PATH = saved;
-  }
-});
-
-test("FFMPEG_PATH, a track, a voice and a video named through a link and up again are found where the system finds them", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
+test("a whole FFMPEG_PATH, and a track, a voice and a video named relative or whole, through a link and up again, are found where the system finds them", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
   const root = throughLink("named-through-link");
   fs.copyFileSync(fixture("house").file, path.join(root, "Y", "track.wav"));
   fs.copyFileSync(speech(), path.join(root, "Y", "voice.wav"));
@@ -2132,7 +2102,7 @@ test("FFMPEG_PATH, a track, a voice and a video named through a link and up agai
   const { FFMPEG_PATH, ...rest } = process.env;
   for (const [kind, up] of [["relative", "X/link/.."], ["absolute", `${root}/X/link/..`]]) {
     const out = at(`named-through-link-${kind}`);
-    const run = spawnSync(process.execPath, [CLI, `${up}/track.wav`, "--length", "12", "--hit", "8", "--voice", `${up}/voice.wav`, "--video", `${up}/film.mp4`, "--out", out], { cwd: root, encoding: "utf8", env: { ...rest, FFMPEG_PATH: `${up}/bin/ffmpeg` } });
+    const run = spawnSync(process.execPath, [CLI, `${up}/track.wav`, "--length", "12", "--hit", "8", "--voice", `${up}/voice.wav`, "--video", `${up}/film.mp4`, "--out", out], { cwd: root, encoding: "utf8", env: { ...rest, FFMPEG_PATH: `${root}/X/link/../bin/ffmpeg` } });
     assert.equal(run.status, 0, `${kind}: ${run.stderr}`);
     assert.ok(fs.existsSync(path.join(out, "video.mp4")), kind);
   }

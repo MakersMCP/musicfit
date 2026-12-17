@@ -12,6 +12,7 @@ const path = require("node:path");
 const { getSystemErrorMap } = require("node:util");
 const { spawn } = require("node:child_process");
 const { CHUNK, breathe } = require("./breathe");
+const { programPath, placesOf, isBare, wholePath } = require("./program");
 const { damaged, boxes, ownLines, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 
 const RATE = 48000;
@@ -25,42 +26,23 @@ function whole(name) {
   return path.isAbsolute(name) ? name : `${process.cwd()}/${name}`;
 }
 
-// A path with folders in it is read from where musicfit was started, also
-// for a call that runs ffmpeg in another folder.
-function ffmpegPath() {
-  const named = process.env.FFMPEG_PATH;
-  if (!named) return "ffmpeg";
-  return path.basename(named) === named ? named : whole(named);
+// The program FFMPEG_PATH names, a whole path or a name on PATH, else
+// ffmpeg (see places()).
+const ffmpegPath = () => process.env.FFMPEG_PATH || "ffmpeg";
+
+// PATH as the system holds it, its variable named in any case on Windows,
+// or null where there is no PATH at all.
+function pathSetting() {
+  const key = process.platform === "win32" ? Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") : "PATH";
+  return key && process.env[key] !== undefined ? process.env[key] : null;
 }
 
-// The variable that holds PATH and its entries, as the system reads them.
-// Windows takes the variable's name in any case, and an entry in quotes,
-// which may hold a ; of its own. No entries when there is no PATH.
-function pathEntries() {
-  const windows = process.platform === "win32";
-  const key = windows ? Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") : "PATH";
-  if (!key || process.env[key] === undefined) return { key, entries: null };
-  return { key, entries: windows ? process.env[key].match(/(?<=^|;)("[^"]*"?|'[^']*'?)?[^;]*/g) : process.env[key].split(path.posix.delimiter) };
-}
-
-// The bare folder of an entry of PATH written in quotes on Windows.
-const unquoted = (entry) => entry.replace(/^["']|["']$/g, "");
-
-// The environment for a call run in another folder: a relative entry of PATH
-// reads from that folder when ffmpeg is looked up, so that entry is written
-// from where musicfit was started, and the others stay as they are. An empty
-// entry is the current folder too. Windows passes over an empty entry.
-function fromHere() {
-  const windows = process.platform === "win32";
-  const { delimiter, isAbsolute } = windows ? path.win32 : path.posix;
-  const { key, entries } = pathEntries();
-  if (!entries) return process.env;
-  const written = entries.map((entry) => {
-    const bare = windows ? unquoted(entry) : entry;
-    return isAbsolute(bare) || (windows && !bare) ? entry : whole(bare);
-  });
-  return { ...process.env, [key]: written.join(delimiter) };
-}
+// The environment ffmpeg is started with, when asked its version and in
+// every call: PATH holds its whole folders alone (wholePath in
+// lib/program.js), so a program ffmpeg starts by a bare name, as a wrapper
+// in its place starts the real one, finds none through an empty entry, "."
+// or another relative one, which would name the folder it runs in.
+const handedOn = () => wholePath(process.env);
 
 // A file as ffmpeg is given it: by its full path, since ffmpeg takes a name
 // whose part before a colon is all letters and digits (9:16.mp4) for a
@@ -91,24 +73,27 @@ function defaultFolders() {
   return process.report.getReport().header.glibcVersionRuntime ? ["/bin", "/usr/bin"] : ["/usr/local/bin", "/bin", "/usr/bin"];
 }
 
-// The files the system tries, in its order, for the program FFMPEG_PATH
-// names, or ffmpeg: that path when it has a folder in it, else that name in
-// each folder of PATH, an empty or a relative one read from where musicfit
-// was started, or with no PATH at all in the system's own folders. Windows
-// looks in the current folder first and adds .com and .exe to the name,
-// which it tries as it is only when it has an extension. A path with a
-// folder in it comes first as it is all the same, so a file there with no
-// extension is named for what it is (see barred()).
+// What lib/program.js reads to find ffmpeg: PATH, or where there is none the
+// system's own folders, and for Windows the two kinds of file it starts
+// without a shell, as ffmpeg is started. Node.js starts a .bat or a .cmd,
+// which PATHEXT names too, only through a shell, so an ffmpeg.cmd on PATH is
+// passed over for the ffmpeg.exe after it, as the system passes over it.
+const lookedIn = () => ({ PATH: pathSetting() ?? defaultFolders().join(path.delimiter), PATHEXT: ".COM;.EXE" });
+
+// The files the system would be asked to start, in order, for the program
+// FFMPEG_PATH names, or ffmpeg, as lib/program.js finds a program (the
+// MakersMCP kits' rule): a whole path as it is, on Windows the first that is
+// there of its names, the path where it has an extension and then the path
+// with .com and with .exe after it, on the drive of the folder musicfit runs
+// in where the path starts at the root of a drive left unnamed; and a bare
+// name in each of PATH's whole folders, in their order, on Windows by the
+// same names. An empty entry of PATH, ".", any other relative one and, on
+// Windows, the folder a program starts in are never looked in, as a program
+// of that name put there would run in ffmpeg's place. A path with a folder
+// in it that is not whole names no file of its own, and find() refuses it.
 function places(program) {
-  const windows = process.platform === "win32";
-  if (path.basename(program) !== program) return [program, ...(windows ? [`${program}.com`, `${program}.exe`] : [])];
-  const { entries } = pathEntries();
-  const folders = windows ? ["", ...(entries || []).map(unquoted).filter(Boolean)] : entries || defaultFolders();
-  const names = windows ? [...(path.extname(program) ? [program] : []), `${program}.com`, `${program}.exe`] : [program];
-  return folders.flatMap((folder) => {
-    const at = whole(folder || ".");
-    return names.map((name) => `${at}${at.endsWith(path.sep) ? "" : path.sep}${name}`);
-  });
+  const env = lookedIn();
+  return isBare(program) ? placesOf(program, { env }) : [programPath(program, { env }).file];
 }
 
 // The system's words for an error, such as "permission denied", else its code.
@@ -269,7 +254,7 @@ const unusable = (message, more) => Object.assign(new Error(message), { unstarte
 function needs(file, words) {
   const program = ffmpegPath();
   const how = process.env.FFMPEG_PATH ? `Set FFMPEG_PATH to an ffmpeg, or unset it and install one (${INSTALL}).` : `Install ffmpeg (${INSTALL}) or set FFMPEG_PATH to one.`;
-  if (path.basename(program) !== program) return `musicfit needs ffmpeg, and FFMPEG_PATH points to ${file}, ${words.startsWith("where ") ? words : `which ${words}`}. ${how}`;
+  if (!isBare(program)) return `musicfit needs ffmpeg, and FFMPEG_PATH points to ${file}, ${words.startsWith("where ") ? words : `which ${words}`}. ${how}`;
   return `musicfit needs ffmpeg, and the ${program} on PATH, ${file}, ${words}. ${how}`;
 }
 
@@ -280,7 +265,7 @@ function version(file, limit) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(file, ["-version"], { stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(file, ["-version"], { env: handedOn(), stdio: ["ignore", "pipe", "pipe"] });
     } catch (err) {
       resolve({ err });
       return;
@@ -317,9 +302,9 @@ function version(file, limit) {
   });
 }
 
-// The ffmpeg every call runs, as a path, found before any work as the
-// system finds it: the path FFMPEG_PATH gives, or the first file on PATH
-// the system would start (see places()), past what it passes over (see
+// The ffmpeg every call runs, as a whole path, found before any work: the
+// path FFMPEG_PATH gives, or the first file in PATH's whole folders the
+// system would start (see places()), past what it passes over (see
 // barred() and PASSED), and run once with -version. It is taken only when
 // it exits with 0 and prints a line that starts with "ffmpeg version";
 // else the run stops, with what the system said or the first line the
@@ -329,6 +314,9 @@ function version(file, limit) {
 // that is not, so nothing more is said of it.
 async function find(limit) {
   const program = ffmpegPath();
+  // A path with a folder in it that is not whole would be read from the
+  // folder each call runs in.
+  if (!isBare(program) && programPath(program).relative) throw unusable(`musicfit needs ffmpeg, and FFMPEG_PATH is ${program}, a path from no folder in particular, as the folder a program starts in would read it: set FFMPEG_PATH to its whole path, or to a name on your PATH.`);
   let passed = null;
   let none = null;
   for (const file of places(program)) {
@@ -345,7 +333,7 @@ async function find(limit) {
     else passed = passed || { file, words: seen.words };
   }
   if (passed) throw unusable(needs(passed.file, passed.words));
-  if (path.basename(program) !== program) throw unusable(needs(program, none ? none.words : "where there is none"));
+  if (!isBare(program)) throw unusable(needs(places(program)[0], none ? none.words : "where there is none"));
   if (process.env.FFMPEG_PATH) throw unusable(`musicfit needs ffmpeg, and FFMPEG_PATH names ${program}, which is not on PATH. Set FFMPEG_PATH to an ffmpeg, or unset it and install one (${INSTALL}).`);
   throw unusable(`musicfit needs ffmpeg. Install it (${INSTALL}) or set FFMPEG_PATH to it.`);
 }
@@ -360,9 +348,11 @@ function ready(limit = LIMIT) {
   try {
     here = process.cwd();
   } catch {
-    // A folder taken away since: only PATH's relative entries read from it.
+    // A folder taken away since. Only on Windows is anything read from it:
+    // the drive of a folder of PATH, or of FFMPEG_PATH, written from the
+    // root of a drive left unnamed (lib/program.js).
   }
-  const key = JSON.stringify([process.env.FFMPEG_PATH, pathEntries().entries, here]);
+  const key = JSON.stringify([process.env.FFMPEG_PATH, pathSetting(), here]);
   if (found && found.key === key) return found.file;
   const file = find(limit);
   found = { key, file };
@@ -490,7 +480,7 @@ function call(file, args, input, { writes = null, cwd } = {}) {
     };
     let child;
     try {
-      child = spawn(file, ["-hide_banner", ...(input ? [] : ["-nostdin"]), ...args], { cwd, env: cwd ? fromHere() : process.env, stdio: [input ? "pipe" : "ignore", "pipe", "pipe"] });
+      child = spawn(file, ["-hide_banner", ...(input ? [] : ["-nostdin"]), ...args], { cwd, env: handedOn(), stdio: [input ? "pipe" : "ignore", "pipe", "pipe"] });
     } catch (err) {
       failed(err);
       return;
@@ -681,4 +671,4 @@ async function measureFile(file) {
   return summary(stderr);
 }
 
-module.exports = { RATE, decode, unreadSound, encodeWav, fromHere, gone, measure, measureFile, quoted, ready, run, reason, stopChildren, where };
+module.exports = { RATE, decode, unreadSound, encodeWav, gone, measure, measureFile, quoted, ready, run, reason, stopChildren, where };

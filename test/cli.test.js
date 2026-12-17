@@ -400,8 +400,9 @@ test("an ffmpeg that cannot be started or does not answer as ffmpeg when asked i
     cases.push(
       given(mac, printed(mac)),
       given(page, printed(page)),
-      // Found through an entry of PATH that is relative, read from where musicfit was started.
-      [{ PATH: "mac" }, `musicfit needs ffmpeg, and the ffmpeg on PATH, ${mac}, ${printed(mac)}. ${GET}`],
+      // An entry of PATH that is relative is never looked in (lib/program.js),
+      // so with no whole folder on PATH no ffmpeg is found.
+      [{ PATH: "mac" }, `musicfit needs ffmpeg. Install it (brew install ffmpeg, sudo apt install ffmpeg or winget install ffmpeg) or set FFMPEG_PATH to it.`],
     );
     // Unless the system has a program of its own that runs them.
     if (!handled("7f454c46")) cases.push(given(foreign, printed(foreign)));
@@ -442,6 +443,68 @@ test("on PATH a run uses the ffmpeg the system starts, past a folder, a file it 
   const run = spawnSync(process.execPath, [CLI, __filename, "--length", "10", "--out", at("out")], { encoding: "utf8", env: { ...rest, PATH } });
   assert.equal(run.status, 1, run.stderr);
   assert.equal(run.stderr.split("\n").filter(Boolean).pop(), `musicfit: Cannot read ${__filename}: it is not a kind of file ffmpeg reads, or it is cut short or damaged`);
+});
+
+test("ffmpeg is looked for in PATH's whole folders only (lib/program.js): a program named ffmpeg put in the folder a run starts in never runs, where PATH's . or an empty entry would name it, a bare name in FFMPEG_PATH is looked up the same way, and a path in FFMPEG_PATH with a folder in it that is not whole is refused", { skip: process.platform === "win32" ? "the planted programs are shell scripts; test/program.test.js holds Windows's rules" : false }, () => {
+  const { file } = fixture("house");
+  const root = path.join(dir, "planted");
+  const start = path.join(root, "start");
+  const real = path.join(root, "real");
+  fs.mkdirSync(path.join(start, "bin"), { recursive: true });
+  fs.mkdirSync(real, { recursive: true });
+  // Programs that answer as ffmpeg does when asked its version, and note
+  // that they ran, in the folder the runs start in; stand-ins for the real
+  // ffmpeg in a folder PATH names whole.
+  const ran = path.join(root, "planted-ran");
+  for (const name of ["ffmpeg", "ffmpeg-mf", path.join("bin", "ffmpeg")]) fs.writeFileSync(path.join(start, name), `#!/bin/sh\necho "${name}" >> '${ran}'\necho "ffmpeg version planted"\n`, { mode: 0o755 });
+  for (const name of ["ffmpeg", "ffmpeg-mf"]) fs.writeFileSync(path.join(real, name), `#!/bin/sh\nexec "${REAL}" "$@"\n`, { mode: 0o755 });
+  const { FFMPEG_PATH, PATH, ...rest } = process.env;
+  const analyze = (env, out) => spawnSync(process.execPath, [CLI, file, "--analyze", "--out", path.join(root, out)], { cwd: start, encoding: "utf8", env: { ...rest, ...env } });
+  for (const [label, env] of [
+    ["PATH's . first", { PATH: `.${path.delimiter}${real}` }],
+    ["an empty entry first", { PATH: `${path.delimiter}${real}` }],
+    ["an empty entry last", { PATH: `${real}${path.delimiter}` }],
+    ["a bare name in FFMPEG_PATH", { PATH: `.${path.delimiter}${real}`, FFMPEG_PATH: "ffmpeg-mf" }],
+  ]) {
+    const r = analyze(env, `planted-${label.replace(/\W+/g, "-")}`);
+    assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+  }
+  const relative = analyze({ PATH: real, FFMPEG_PATH: path.join("bin", "ffmpeg") }, "planted-relative");
+  assert.equal(relative.status, 1, relative.stderr);
+  assert.equal(relative.stderr, `musicfit: musicfit needs ffmpeg, and FFMPEG_PATH is ${path.join("bin", "ffmpeg")}, a path from no folder in particular, as the folder a program starts in would read it: set FFMPEG_PATH to its whole path, or to a name on your PATH.\n`);
+  assert.ok(!fs.existsSync(path.join(root, "planted-relative")));
+  // No program in the folder the runs started in ran.
+  assert.ok(!fs.existsSync(ran), fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "");
+});
+
+test("ffmpeg is handed PATH's whole folders alone (wholePath in lib/program.js), when asked its version and in every call, those that run in the out folder too: a wrapper in its place that starts the real ffmpeg by a bare name never starts a program of that name put in the folder the run starts in, where PATH's . or an empty entry would name it", { skip: process.platform === "win32" ? "the wrapper is a shell script; test/program.test.js holds Windows's rules" : false }, () => {
+  const { file } = fixture("house");
+  const root = path.join(dir, "handed");
+  const start = path.join(root, "start");
+  const real = path.join(root, "real");
+  fs.mkdirSync(start, { recursive: true });
+  fs.mkdirSync(real, { recursive: true });
+  // A program named as the one the wrapper starts, which answers as ffmpeg
+  // does when asked its version and notes that it ran, in the folder the
+  // run starts in.
+  const ran = path.join(root, "planted-ran");
+  fs.writeFileSync(path.join(start, "ffmpeg-inner"), `#!/bin/sh\necho planted >> '${ran}'\necho "ffmpeg version planted"\n`, { mode: 0o755 });
+  // The wrapper, in a folder PATH names whole, notes the PATH it was handed
+  // and starts the real ffmpeg by a bare name, as a wrapper does.
+  const seen = path.join(root, "seen");
+  fs.writeFileSync(path.join(real, "ffmpeg"), `#!/bin/sh\nprintf '%s\\n' "$PATH" >> '${seen}'\nexec ffmpeg-inner "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(real, "ffmpeg-inner"), `#!/bin/sh\nexec "${REAL}" "$@"\n`, { mode: 0o755 });
+  const { FFMPEG_PATH, PATH, ...rest } = process.env;
+  const out = path.join(root, "out");
+  const run = spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--out", out], { cwd: start, encoding: "utf8", env: { ...rest, PATH: [".", real, "", "bin", "/usr/bin", ""].join(path.delimiter) } });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(fs.existsSync(path.join(out, "fitted.wav")));
+  // No program in the folder the run started in ran, and every start of
+  // ffmpeg, the version asked first, was handed the whole folders alone.
+  assert.ok(!fs.existsSync(ran), fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "");
+  const handed = fs.readFileSync(seen, "utf8").split("\n").filter(Boolean);
+  assert.ok(handed.length > 2, handed.join("\n"));
+  assert.deepEqual([...new Set(handed)], [[real, "/usr/bin"].join(path.delimiter)]);
 });
 
 test("with no PATH at all a run uses the ffmpeg the system starts then, from its own folders", { skip: process.platform === "win32" ? "Windows has no such folders" : false }, () => {

@@ -75,7 +75,8 @@ word after it is the track, also one whose name starts with a dash.
 Times are seconds unless they end in f: frames at --fps, or with --video and
 no --fps at the video's frame rate. The track can be any file ffmpeg reads,
 a video's sound included, but a file, not an address. Needs Node 22 or
-newer and ffmpeg 4.4 or newer; set FFMPEG_PATH to pick the ffmpeg.`;
+newer and ffmpeg 4.4 or newer; set FFMPEG_PATH to an ffmpeg's whole path,
+or to its name on PATH, to pick it.`;
 
 const VALUED = new Set(["--length", "--hit", "--drop", "--fps", "--voice", "--duck", "--video", "--video-sound", "--lufs", "--end", "--fade", "--bpm", "--meter", "--out"]);
 const SWITCHES = { "--analyze": "analyze", "--json": "json" };
