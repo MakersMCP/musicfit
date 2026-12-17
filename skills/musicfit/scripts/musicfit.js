@@ -284,34 +284,91 @@ function build(r) {
     if (![2, 3, 4, 6].includes(options.meter)) throw new Error("--meter takes 3 or 4 (also 2 or 6)");
   }
   if (!options.analyze && raw.length === undefined) throw new Error("Give --length, the length of your cut, or --analyze to only read the track");
-  // Every rule over the times is checked here but one over a time in
-  // frames that waits for the video's rate, which waits with it for
-  // main(), where every rule is checked again once the rate is read. A
-  // time in frames that counts none, as 0f, is 0 s at any rate, so the
-  // rules check it as that.
-  const none = Object.keys(options.frames || {}).filter((name) => parseFloat(options.frames[name]) === 0);
-  check({ ...options, ...Object.fromEntries(none.map((name) => [name, 0])) });
+  // A call whose times in frames wait for the video's rate is judged at
+  // every rate a video can have (someRate()), and any other as it is.
+  if (options.frames) someRate(options, raw);
+  else check(options);
   return options;
 }
 
 // The options a command line gives.
 const parse = (argv) => build(readArgv(argv));
 
-// The rules for the times, once each is known in seconds. --length's 1 and
+// The rules for the times, once each is known in seconds, in the order
+// they are checked, each with the times it reads, the times its words
+// name, whether it holds for a fit alone, and its words. --length's 1 and
 // 3600 stay written out on their line: makersmcp reads its facts
-// length_min and length_max from it. video.js keeps the two as LENGTH_LEAST
-// and LENGTH_MOST, and a test holds them alike. A --length in frames that
-// waits for the video's rate (see build()) is no number of seconds yet, so
-// the rules over it wait too; a --hit or a --fade that waits has none
-// either, and its rules are not checked until it does.
+// length_min and length_max from it, and hit_tail from the half second's.
+// video.js keeps the two as LENGTH_LEAST and LENGTH_MOST, and a test
+// holds them alike.
+const RULES = [
+  { times: ["length"], fit: true, holds: (options) => options.length >= 1 && options.length <= 3600, words: () => "--length takes 1 second to an hour" },
+  { times: ["length", "hit"], says: ["length"], fit: true, holds: (options) => options.hit === undefined || (options.hit >= 0 && options.hit <= options.length), words: (options) => `--hit has to fall inside --length (0 to ${options.length} s)` },
+  { times: ["length", "hit"], fit: true, holds: (options) => options.hit === undefined || !(options.hit > options.length - 0.5), words: () => "--hit has to leave at least half a second after it, or the drop is not heard" },
+  { times: ["fade"], holds: (options) => options.fade === undefined || (options.fade >= 0.1 && options.fade <= 30), words: () => "--fade takes 0.1 to 30 seconds" },
+];
+
 function check(options) {
-  const waits = options.length === undefined && Object.hasOwn(options.frames || {}, "length");
-  if (!options.analyze && !waits) {
-    if (!(options.length >= 1 && options.length <= 3600)) throw new Error("--length takes 1 second to an hour");
-    if (options.hit !== undefined && !(options.hit >= 0 && options.hit <= options.length)) throw new Error(`--hit has to fall inside --length (0 to ${options.length} s)`);
-    if (options.hit !== undefined && options.hit > options.length - 0.5) throw new Error("--hit has to leave at least half a second after it, or the drop is not heard");
+  for (const rule of RULES) if (!(rule.fit && options.analyze) && !rule.holds(options)) throw new Error(rule.words(options));
+}
+
+// The options with each time in frames that waits for the video's rate
+// read at `fps`, as main() reads them once it has read that rate.
+function atRate(options, fps) {
+  const known = { ...options, fps };
+  delete known.frames;
+  for (const [name, value] of Object.entries(options.frames)) known[name] = parseTime(`--${name}`, value, fps);
+  return known;
+}
+
+// The least frame rate a video can have as musicfit reads one, to the
+// thousandth (atVideoRate(), fpsText()).
+const LEAST_RATE = 0.001;
+
+// The rates at which a rule over the times starts to hold as the rate
+// rises, each where a time in frames meets the seconds a rule holds it to,
+// n frames at n / s fps: a --length's 3600 s, a --fade's 30 s, and a --hit
+// in frames half a second before a --length in seconds. A span of rates at
+// which a rule holds, or the rules over some of the times all hold, starts
+// at one of them or below the least rate, or, for the first rule of a
+// --hit in frames, holds the half second's: so the least rate and each of
+// them read to the thousandth as atVideoRate() reads a rate, with the
+// thousandth after it, hold a rate of every such span a video can have, at
+// most 7 rates.
+function ratesToTry(options) {
+  const frames = options.frames;
+  const count = (name) => (frames[name] === undefined ? NaN : parseTime(`--${name}`, frames[name], 1));
+  const starts = [count("length") / 3600, count("fade") / 30];
+  if (frames.length === undefined) starts.push(count("hit") / (options.length - 0.5));
+  const rates = new Set([LEAST_RATE]);
+  for (const start of starts) {
+    for (const near of [start, start + 0.001]) {
+      const rate = Number(fpsText(near));
+      if (rate >= LEAST_RATE && Number.isFinite(rate)) rates.add(rate);
+    }
   }
-  if (options.fade !== undefined && !(options.fade >= 0.1 && options.fade <= 30)) throw new Error("--fade takes 0.1 to 30 seconds");
+  return [...rates];
+}
+
+// A call whose times in frames wait for the video's rate, judged here at
+// every rate a video can have, as main() judges it once it has read the
+// rate: it waits when some rate takes it, and is refused at once when
+// none does, so that no call its values alone refuse goes on. It is
+// refused in the words of the first rule that refuses it at every rate
+// and names no time that waits for the rate, words that hold whatever the
+// video's rate, or else in words of musicfit's own that name its times as
+// given, the fewest that no rate fits together.
+function someRate(options, raw) {
+  const known = ratesToTry(options).map((rate) => atRate(options, rate));
+  const fit = (names) => known.some((at) => RULES.every((rule) => !rule.times.every((name) => names.includes(name)) || rule.holds(at)));
+  if (fit(["length", "hit", "fade"])) return;
+  const ruled = RULES.find((rule) => !known.some((at) => rule.holds(at)) && !(rule.says || []).some((name) => options.frames[name] !== undefined));
+  if (ruled) throw new Error(ruled.words(known[0]));
+  const given = ["length", "hit", "fade"].filter((name) => raw[name] !== undefined);
+  const sets = given.reduce((all, name) => [...all, ...all.map((some) => [...some, name])], [[]]).filter((some) => some.length > 0);
+  const fewest = sets.sort((a, b) => a.length - b.length).find((names) => !fit(names));
+  const times = fewest.map((name) => `--${name} ${String(raw[name]).trim()}`);
+  throw new Error(`No frame rate fits ${times.length > 1 ? `${times.slice(0, -1).join(", ")} and ${times[times.length - 1]}` : times[0]} together`);
 }
 
 // Times given in frames with --video and no --fps, read at the video's
@@ -320,8 +377,7 @@ async function atVideoRate(options) {
   const picture = await probe(options.video);
   const names = Object.keys(options.frames).map((name) => `--${name}`);
   if (!picture.constant) throw new Error(`${quoted(picture.name)} has no steady frame rate, so a time in frames does not name one moment of it: give ${names.join(" and ")} in seconds, or give --fps`);
-  options.fps = Number(fpsText(picture.fps));
-  for (const [name, value] of Object.entries(options.frames)) options[name] = parseTime(`--${name}`, value, options.fps);
+  Object.assign(options, atRate(options, Number(fpsText(picture.fps))));
   delete options.frames;
 }
 
@@ -543,4 +599,4 @@ async function main() {
 // reader last took any of them (lib/params.js endInTime()).
 if (require.main === module) main().finally(() => require("./lib/params").endInTime());
 
-module.exports = { parse, readArgv, readObject, build, check, parseTime, parseFps, summary };
+module.exports = { parse, readArgv, readObject, build, check, atRate, parseTime, parseFps, summary };
