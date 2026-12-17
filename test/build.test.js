@@ -368,3 +368,17 @@ test("a time the call alone decides is refused before any work beside a time in 
   assert.equal(once.stderr, `musicfit: ${said}, and ${cut(job)} was left as it was\n`);
   assert.ok(fs.existsSync(job));
 });
+
+test("the refusal of a --hit past the --length writes the length to the thousandth, as musicfit writes a length it offers: 2402.402 s for 72000f at 29.97 fps, where it wrote each digit JavaScript gives, and a length of fewer places as it was", () => {
+  const past = (length) => `--hit has to fall inside --length (0 to ${length} s)`;
+  // In build, a --length in frames at --fps 29.97, through both readers.
+  refuses({ track: "/abs/song.mp3", length: "72000f", fps: "29.97", hit: "2500" }, past("2402.402"));
+  // Once main() has read a video's rate of 29.97 fps.
+  const waiting = build(readObject({ ...WAITS, length: "72000f", hit: "2500" }));
+  assert.throws(() => check(atRate(waiting, 29.97)), { message: past("2402.402") });
+  for (const [length, shown] of [["30", "30"], ["29.333", "29.333"], ["12.3456", "12.346"], ["1:05.5", "65.5"]]) refuses({ track: "/abs/song.mp3", length, hit: "3600" }, past(shown));
+  // On the command line, with its exit code and the usage after it.
+  const run = kit(["/abs/song.mp3", "--length", "72000f", "--fps", "29.97", "--hit", "2500"]);
+  assert.equal(run.status, 2, run.stderr);
+  assert.ok(run.stderr.startsWith(`musicfit: ${past("2402.402")}\n\nUsage: musicfit <track>`), run.stderr.slice(0, 200));
+});

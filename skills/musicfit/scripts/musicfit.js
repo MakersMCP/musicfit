@@ -301,9 +301,13 @@ const parse = (argv) => build(readArgv(argv));
 // length_min and length_max from it, and hit_tail from the half second's.
 // video.js keeps the two as LENGTH_LEAST and LENGTH_MOST, and a test
 // holds them alike.
+// Seconds as musicfit writes a length it offers (video.js fits()): to the
+// thousandth, with no zero after the last digit, as 30, 29.333 or 2402.402.
+const lengthText = (seconds) => String(Number(seconds.toFixed(3)));
+
 const RULES = [
   { times: ["length"], fit: true, holds: (options) => options.length >= 1 && options.length <= 3600, words: () => "--length takes 1 second to an hour" },
-  { times: ["length", "hit"], says: ["length"], fit: true, holds: (options) => options.hit === undefined || (options.hit >= 0 && options.hit <= options.length), words: (options) => `--hit has to fall inside --length (0 to ${options.length} s)` },
+  { times: ["length", "hit"], says: ["length"], fit: true, holds: (options) => options.hit === undefined || (options.hit >= 0 && options.hit <= options.length), words: (options) => `--hit has to fall inside --length (0 to ${lengthText(options.length)} s)` },
   { times: ["length", "hit"], fit: true, holds: (options) => options.hit === undefined || !(options.hit > options.length - 0.5), words: () => "--hit has to leave at least half a second after it, or the drop is not heard" },
   { times: ["fade"], holds: (options) => options.fade === undefined || (options.fade >= 0.1 && options.fade <= 30), words: () => "--fade takes 0.1 to 30 seconds" },
 ];
