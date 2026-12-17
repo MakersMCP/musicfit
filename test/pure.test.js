@@ -125,6 +125,18 @@ const BUILD_ACTS = [
   ["new Intl.DateTimeFormat()", /^build: new Intl\.DateTimeFormat\(\)$/],
   ["navigator.hardwareConcurrency", /^build: navigator\.hardwareConcurrency read$/],
   ["navigator.language", /^build: navigator\.language read$/],
+  // Classes Node gives through a getter, and the old names of crypto's
+  // random bytes.
+  ["new fs.ReadStream(__filename)", /^build: new fs\.ReadStream\(\//],
+  ['new fs.WriteStream("/dev/null")', /^build: new fs\.WriteStream\(\/dev\/null\)$/],
+  ['new net.Socket().connect(9, "127.0.0.1")', /^build: new net\.Socket\(\)$/],
+  ["new dns.Resolver()", /^build: new dns\.Resolver\(\)$/],
+  // The old names give the very function of randomBytes.
+  ["crypto.pseudoRandomBytes(4)", /^build: crypto\.(pseudoRandomBytes|randomBytes)\(4\)$/],
+  ["crypto.prng(4)", /^build: crypto\.(prng|randomBytes)\(4\)$/],
+  ["module.constructor._stat(__filename)", /^build: module\._stat\(\//],
+  // An act the build leaves queued, which runs once it has returned.
+  ["void Promise.resolve().then(() => os.hostname())", /^build: os\.hostname\(\)$/, "goes on"],
 ];
 
 test("the purity fixture finds each act a build makes, through its own module or through Node's code, the environment, the clock, the machine's time zone and language, randomness and a module loaded, and stubs each to throw, so the call ends otherwise", () => {
@@ -150,7 +162,12 @@ process.umask(0o077);
 process.chdir(__dirname);
 process.env.MUSICFIT_PURE = "1";
 process.on("exit", () => {});
-process.stdin.resume();
+void process.stdin;
+net.createServer().listen(0, "127.0.0.1");
+require("node:timers").setTimeout(() => {}, 1000000);
+Object.prototype.polluted = 1;
+JSON.parse = (text) => text;
+void Promise.resolve().then(() => os.hostname());
 fs.readFileSync = function readFileSync() {};
 require.extensions[".leak"] = function () {};
 os.tmpdir();
@@ -158,12 +175,24 @@ void process.env.HOME;
 Error.prepareStackTrace = (error, frames) => String(frames.length);`;
   const report = purity(kitWith("load", top), [{ object: {} }]);
   assert.equal(report.loadError, undefined);
-  for (const changed of ["globalThis.Symbol(leak)", "globalThis.leak", "Array.prototype.leak", "Object.prototype.leak", "Error.stackTraceLimit", "Error.prepareStackTrace", "process.title", "process.exitCode", "process.cwd()", "process.umask()", "process.env", "listeners", "handles", "module fs.readFileSync", "Module._extensions..leak"]) {
+  for (const changed of ["globalThis.Symbol(leak)", "globalThis.leak", "Array.prototype.leak", "Object.prototype.leak", "Object.prototype.polluted", "JSON.parse", "Error.stackTraceLimit", "Error.prepareStackTrace", "process.title", "process.exitCode", "process.cwd()", "process.umask()", "process.env", "listeners", "module fs.readFileSync", "Module._extensions..leak"]) {
     assert.ok(report.load.changed.includes(changed), `${changed} in ${JSON.stringify(report.load.changed)}`);
   }
-  for (const act of [/^load: process\.umask\(63\)$/, /^load: process\.chdir\(\//, /^load: process\.env\.MUSICFIT_PURE set$/, /^load: process\.on\(exit\)$/, /^load: os\.tmpdir\(\)$/, /^load: process\.env\.HOME read$/]) {
+  for (const act of [/^load: process\.umask\(63\)$/, /^load: process\.chdir\(\//, /^load: process\.env\.MUSICFIT_PURE set$/, /^load: process\.on\(exit\)$/, /^load: os\.tmpdir\(\)$/, /^load: process\.env\.HOME read$/, /^load: timers\.setTimeout\(\)$/, /^load: os\.hostname\(\)$/, /^load: new net\.Socket\(\)$/, /^load: net\.createServer\(\)$/]) {
     assert.ok(report.load.acts.some((each) => act.test(each)), `${act} in ${JSON.stringify(report.load.acts)}`);
   }
+  // The server and the timer stay open; stdin's pipe may show as well.
+  assert.match(report.load.changed.find((each) => each.startsWith("handles opened: ")) || "", /^handles opened: (PipeWrap, )?TCPServerWrap, Timeout$/);
+  assert.match(report.stderr, /^pure\.js: the kit left [23] handles open \((PipeWrap, )?TCPServerWrap, Timeout\), so the fixture ends the process itself\n$/);
+});
+
+test("the purity fixture ends on its own, with a clear word, where a kit leaves a handle open and a build waits on something outside the call, rather than wait for its caller's timeout", () => {
+  const script = kitWith("waits", "setInterval(() => {}, 1000);", ["new Promise(() => {})", "Promise.resolve(1)"]);
+  const report = purity(script, [{ argv: ["0"] }, { argv: ["1"] }]);
+  assert.deepEqual(report.build.outcomes, [{ unsettled: true }, { taken: "1" }]);
+  assert.deepEqual(report.build.acts, ["build: a promise not settled once the build's own work was done"]);
+  assert.deepEqual([report.load.acts, report.load.changed], [["load: timers.setInterval()"], ["handles opened: Timeout"]]);
+  assert.equal(report.stderr, "pure.js: the kit left a handle open (Timeout), so the fixture ends the process itself\n");
 });
 
 test("the purity fixture outlives a load that ends the process, and says so, and finds nothing in a kit with no act", () => {
@@ -196,8 +225,9 @@ test("musicfit's build stays pure: musicfit.js loaded in a process of its own, n
   for (const [flag, value] of BOUNDS) argv(["song.mp3", "--length", "30", flag, value]);
   for (const [flag] of NUMBER_FLAGS) for (const value of NOT_NUMBERS) argv(["song.mp3", "--length", "30", flag, value]);
   // The times beside a time in frames that waits for the video's rate,
-  // refused and taken, and the parameters' own refusals.
-  for (const more of [{ length: "0.5", hit: "10f" }, { length: "3601", drop: "10f" }, { length: "30", hit: "31", drop: "10f" }, { length: "0f" }, { length: "30", hit: "29.6", drop: "10f" }, { length: "300f", fade: "31" }, { length: "30", fade: "0f" }, { length: "30", hit: "-10f" }, { length: "1000f", hit: "10" }, { length: "72000f", hit: "3600" }, { length: "1000f", hit: "999f" }, { length: "30", hit: "0f", drop: "0f" }]) {
+  // refused and taken, at one rate or at none, and the parameters' own
+  // refusals.
+  for (const more of [{ length: "0.5", hit: "10f" }, { length: "3601", drop: "10f" }, { length: "30", hit: "31", drop: "10f" }, { length: "0f" }, { length: "30", hit: "29.6", drop: "10f" }, { length: "300f", fade: "31" }, { length: "30", fade: "0f" }, { length: "30", hit: "-10f" }, { length: "1000f", hit: "10" }, { length: "72000f", hit: "3600" }, { length: "1000f", hit: "999f" }, { length: "30", hit: "0f", drop: "0f" }, { length: "300f", hit: "300f" }, { length: "7200f", hit: "7199.5f" }, { length: "72000f", fade: "1f" }, { length: "0.0005f" }, { length: "36000f", fade: "1f" }, { length: "30", hit: "295.0001f", fade: "1f" }]) {
     object({ video: "/abs/film.mp4", ...more });
     argv(argvOf({ track: "/abs/song.mp3", video: "/abs/film.mp4", ...more }));
   }
