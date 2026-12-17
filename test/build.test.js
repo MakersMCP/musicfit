@@ -382,3 +382,22 @@ test("the refusal of a --hit past the --length writes the length to the thousand
   assert.equal(run.status, 2, run.stderr);
   assert.ok(run.stderr.startsWith(`musicfit: ${past("2402.402")}\n\nUsage: musicfit <track>`), run.stderr.slice(0, 200));
 });
+
+test("SKILL.md tells the refusal of times no frame rate fits as build gives it: its quote is build's own words for the times it names, which fps alone never makes fit, and with the composition's rate as fps build names one of them that does not fit there", () => {
+  const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "musicfit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  const quoted = /"(No frame rate fits [^"]+ together)" means that with a video and no `fps`, no frame rate a video can have takes the times it names together, as given, so no video would: change one of those times to what the user means\. `fps` alone does not help, but with the composition's rate as `fps` the times in frames count at that rate, and the refusal then names one that does not fit there\./.exec(skill);
+  assert.ok(quoted, "SKILL.md's line on times no frame rate fits");
+  const times = Object.fromEntries([...quoted[1].matchAll(/--(\w+) (\S+)/g)].map(([, name, value]) => [name, value]));
+  assert.ok(Object.keys(times).length >= 2, quoted[1]);
+  refuses({ ...WAITS, ...times }, quoted[1]);
+  for (const fps of [1, 10, 23.976, 25, 30, 60, 240]) {
+    let said = "";
+    try {
+      build(readObject({ ...WAITS, ...times, fps }));
+    } catch (err) {
+      said = err.message;
+    }
+    const named = /^--(\w+) /.exec(said);
+    assert.ok(named && Object.hasOwn(times, named[1]), `at ${fps} fps: ${said || "taken"}`);
+  }
+});
