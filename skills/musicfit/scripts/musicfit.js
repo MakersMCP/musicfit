@@ -284,7 +284,13 @@ function build(r) {
     if (![2, 3, 4, 6].includes(options.meter)) throw new Error("--meter takes 3 or 4 (also 2 or 6)");
   }
   if (!options.analyze && raw.length === undefined) throw new Error("Give --length, the length of your cut, or --analyze to only read the track");
-  if (!options.frames) check(options);
+  // Every rule over the times is checked here but one over a time in
+  // frames that waits for the video's rate, which waits with it for
+  // main(), where every rule is checked again once the rate is read. A
+  // time in frames that counts none, as 0f, is 0 s at any rate, so the
+  // rules check it as that.
+  const none = Object.keys(options.frames || {}).filter((name) => parseFloat(options.frames[name]) === 0);
+  check({ ...options, ...Object.fromEntries(none.map((name) => [name, 0])) });
   return options;
 }
 
@@ -294,9 +300,13 @@ const parse = (argv) => build(readArgv(argv));
 // The rules for the times, once each is known in seconds. --length's 1 and
 // 3600 stay written out on their line: makersmcp reads its facts
 // length_min and length_max from it. video.js keeps the two as LENGTH_LEAST
-// and LENGTH_MOST, and a test holds them alike.
+// and LENGTH_MOST, and a test holds them alike. A --length in frames that
+// waits for the video's rate (see build()) is no number of seconds yet, so
+// the rules over it wait too; a --hit or a --fade that waits has none
+// either, and its rules are not checked until it does.
 function check(options) {
-  if (!options.analyze) {
+  const waits = options.length === undefined && Object.hasOwn(options.frames || {}, "length");
+  if (!options.analyze && !waits) {
     if (!(options.length >= 1 && options.length <= 3600)) throw new Error("--length takes 1 second to an hour");
     if (options.hit !== undefined && !(options.hit >= 0 && options.hit <= options.length)) throw new Error(`--hit has to fall inside --length (0 to ${options.length} s)`);
     if (options.hit !== undefined && options.hit > options.length - 0.5) throw new Error("--hit has to leave at least half a second after it, or the drop is not heard");
