@@ -1,149 +1,400 @@
 "use strict";
 
-// Loads the script named first in this process of its own, not as main,
-// as makersmcp and MakersMCP-Api load the kit to judge a call before any
-// job, with every way out of the process watched, and then runs its
-// build() over each call of the corpus named second, read by readObject()
-// from an object or by readArgv() from a command line, with every function
-// of fs, of the network's modules, of child_process and of worker_threads
-// stubbed to throw. Prints what it saw as one JSON object.
-// Usage: node pure.js <script> <corpus.json>
+// The purity fixture of the MakersMCP kits, the same file in each of them.
+// It loads a kit's main script in this process of its own, not as main, as
+// makersmcp and MakersMCP-Api load it to judge a call before any job, and
+// then runs its build() over each call of a corpus, read by readObject()
+// from an object or by readArgv() from a command line. It prints, as one
+// JSON object, what the load and the build did and what they changed.
+// Usage: node pure.js <script> <corpus.json>, the corpus a JSON list of
+// {"object": {...}} and {"argv": [...]}.
+//
+// Acts, noted at load and in the build, and in the build stubbed to throw:
+// - a call or a construction of any function of fs and fs/promises, os,
+//   net, tls, http, https, http2, dns, dgram, child_process, cluster,
+//   worker_threads, inspector, v8, tty, trace_events, timers and module,
+//   and of the random ones of crypto, of the Web Crypto and of Math;
+// - fetch, WebSocket and EventSource, and undici's global dispatcher;
+// - every read or change of process.env, of a name, of its keys or of all
+//   of it, and the reads of the environment that go round it: os, child
+//   processes, process.binding and the time zone and the language of the
+//   machine, which Date's local time, Intl and the toLocale and
+//   localeCompare methods read;
+// - the process's listeners, events, end, signals, ids, folder (its read
+//   too), umask, native code, warnings, reports, memory, clock and pid,
+//   its argv, its writes to stdout and stderr, and every timer and queued
+//   task;
+// - the clock: Date.now, a Date of now and performance.now, and the
+//   machine as navigator gives it;
+// - in the build, a module loaded or resolved, by require, require.resolve,
+//   process.getBuiltinModule or import().
+// At load, Node's own module loader reads the script's files and resolves
+// its modules, and that is no act.
+//
+// State, compared before and after the load and after the build: every
+// own property, its symbols too, of the global object, of each built-in
+// constructor and its prototype and of the hidden intrinsics, of the
+// modules above, of the module loader, of process and of its stdout and
+// stderr, so a property put on Array.prototype or a changed
+// Error.stackTraceLimit shows; and process.title, its exit code, argv,
+// folder, umask and environment, the listeners of process and of its
+// stdout and stderr, and its active handles.
 
 const fs = require("node:fs");
+const Module = require("node:module");
 
 const [script, corpusFile] = process.argv.slice(2);
 const corpus = JSON.parse(fs.readFileSync(corpusFile, "utf8"));
-// The report's own ways out, taken before anything is watched.
+// The fixture's own ways out and reads, taken before anything is watched.
 const writeSync = fs.writeSync;
 const exit = process.exit;
+const cwd = process.cwd;
+const umask = process.umask;
+const env = process.env;
 
 const STUB = "PURE STUB ";
-let phase = "load";
-const calls = [];
-const env = [];
+let phase = "setup";
+const acts = [];
 
-// Whether a call comes from the script and not from Node's own code, as
-// the module loader that reads the script's files as it is required: by
-// the first frame outside this file.
-function own() {
-  const caller = (new Error().stack || "").split("\n").slice(1).find((frame) => !frame.includes(__filename)) || "";
-  return !/\(node:|at node:/.test(caller);
+// Whether a call comes from Node's own module loader, as require reads and
+// resolves the script's files while it loads: a frame of the loader on the
+// stack before any frame of code of the script's, each frame by where its
+// code is, a file of the script's, Node's own (node:) or V8's
+// (<anonymous>), not by its function's name.
+function fromLoader() {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 100;
+  const stack = String(new Error().stack || "");
+  Error.stackTraceLimit = limit;
+  for (const frame of stack.split("\n").slice(1)) {
+    const where = (/\(([^()]*)\)$/.exec(frame) || [])[1] || frame.replace(/^\s*at\s+/, "");
+    if (where.startsWith(__filename)) continue;
+    if (where.startsWith("node:internal/modules/")) return true;
+    if (!where.startsWith("node:") && where !== "<anonymous>" && where !== "native") return false;
+  }
+  return false;
 }
 
-// A call of the script's own noted, and refused once the build runs.
-function seen(what) {
-  if (!own()) return;
-  calls.push(`${phase}: ${what}`);
-  if (phase === "build") throw new Error(`${STUB}${what}`);
-}
-
-// Every function a module exports, called or constructed.
-function watch(label, target) {
-  for (const key of Object.keys(target)) {
-    const fn = Object.getOwnPropertyDescriptor(target, key).value;
-    if (typeof fn !== "function") continue;
-    const what = (args) => `${label}.${key}(${typeof args[0] === "string" ? args[0].slice(0, 60) : typeof args[0]})`;
-    target[key] = new Proxy(fn, {
-      apply(to, self, args) {
-        seen(what(args));
-        return Reflect.apply(to, self, args);
-      },
-      construct(to, args, made) {
-        seen(`new ${what(args)}`);
-        return Reflect.construct(to, args, made);
-      },
-    });
+// An act: noted at load, but for the loader's own, and in the build noted
+// and refused. An end of the process is refused at load too, so the
+// fixture lives to say so.
+function act(what, ends = false) {
+  if (phase === "load" && !fromLoader()) {
+    acts.push(`load: ${what}`);
+    if (ends) throw new Error(`${STUB}${what}`);
+  } else if (phase === "build") {
+    acts.push(`build: ${what}`);
+    throw new Error(`${STUB}${what}`);
   }
 }
-watch("fs", fs);
-watch("fs.promises", fs.promises);
-for (const name of ["net", "tls", "http", "https", "http2", "dns", "dgram", "child_process", "worker_threads"]) watch(name, require(`node:${name}`));
-watch("dns.promises", require("node:dns").promises);
 
-// The process: its listeners, its end, its signals, its folder, its timers
-// and what it writes.
-for (const key of ["on", "addListener", "once", "prependListener", "prependOnceListener", "exit", "kill", "abort", "chdir", "umask"]) {
-  const fn = process[key];
-  process[key] = function (...args) {
-    seen(`process.${key}(${typeof args[0] === "string" ? args[0] : typeof args[0]})`);
-    return fn.apply(this, args);
-  };
+const shown = (args) => (typeof args[0] === "string" ? `(${args[0].slice(0, 60)})` : typeof args[0] === "number" ? `(${args[0]})` : "()");
+
+// Each function `target` holds or inherits under `keys`, all of its own by
+// default, and each function such a function holds, replaced on `target`
+// by one that notes each call and each construction as an act. A function
+// two modules share is watched once.
+const proxies = new WeakMap();
+function watch(label, target, keys = Reflect.ownKeys(target), ends = false) {
+  for (const key of keys) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+    const fn = descriptor ? descriptor.value : target[key];
+    if (typeof fn !== "function" || (descriptor && !descriptor.writable && !descriptor.configurable)) continue;
+    const name = `${label}.${String(key)}`;
+    if (!proxies.has(fn)) {
+      const proxy = new Proxy(fn, {
+        apply(to, self, args) {
+          act(`${name}${shown(args)}`, ends);
+          return Reflect.apply(to, self, args);
+        },
+        construct(to, args, made) {
+          act(`new ${name}${shown(args)}`, ends);
+          return Reflect.construct(to, args, made === proxy ? to : made);
+        },
+      });
+      proxies.set(fn, proxy);
+      proxies.set(proxy, proxy);
+      watch(name, fn, Reflect.ownKeys(fn).filter((inner) => inner !== "prototype" && inner !== "constructor"), ends);
+    }
+    Reflect.defineProperty(target, key, descriptor ? { ...descriptor, value: proxies.get(fn) } : { value: proxies.get(fn), writable: true, configurable: true, enumerable: false });
+  }
 }
-for (const key of ["setTimeout", "setInterval", "setImmediate", "queueMicrotask"]) {
-  const fn = globalThis[key];
-  globalThis[key] = function (...args) {
-    seen(key);
-    return fn.apply(this, args);
-  };
+
+// The globals and the properties of process that Node makes when first
+// read, read now, so that a script reading one changes nothing here; but
+// stdin, which would open a handle of its own.
+for (const key of Reflect.ownKeys(globalThis)) {
+  try {
+    void globalThis[key];
+  } catch {
+    // A global that throws when read is left as it is.
+  }
 }
-for (const [label, stream] of [["stdout", process.stdout], ["stderr", process.stderr]]) {
-  const write = stream.write;
-  stream.write = function (...args) {
-    seen(`${label}.write`);
-    return write.apply(this, args);
-  };
+for (const key of Reflect.ownKeys(process)) {
+  if (key === "stdin") continue;
+  try {
+    void process[key];
+  } catch {
+    // As above.
+  }
 }
-// Every read of the environment: a name asked for, or all of them listed.
-const read = (what) => {
-  if (own()) env.push(`${phase}: ${what}`);
-};
+
+// The modules that reach outside the process or read the machine.
+const MODULES = ["os", "net", "tls", "http", "https", "http2", "dns", "dgram", "child_process", "cluster", "worker_threads", "inspector", "v8", "tty", "trace_events", "timers", "timers/promises"];
+const modules = new Map([["fs", fs], ["fs/promises", fs.promises], ["dns/promises", require("node:dns").promises], ["module", Module], ...MODULES.map((name) => [name, require(`node:${name}`)])]);
+for (const [name, target] of modules) watch(name, target);
+const crypto = require("node:crypto");
+watch("crypto", crypto, Object.keys(crypto).filter((key) => /random|generate/i.test(key)));
+watch("crypto.webcrypto", globalThis.crypto, ["getRandomValues", "randomUUID"]);
+watch("Math", Math, ["random"]);
+
+// The network's globals, and the ways out of undici's global dispatcher,
+// which fetch uses and which the snapshot below holds in its place.
+watch("globalThis", globalThis, ["fetch", "WebSocket", "EventSource"]);
+const dispatcher = globalThis[Symbol.for("undici.globalDispatcher.1")];
+if (dispatcher && typeof dispatcher === "object") watch("undici", dispatcher, ["dispatch", "compose", "request", "stream", "pipeline", "upgrade", "connect"]);
+
+// The process: its listeners and events, its end and signals, its ids,
+// folder, umask, native code, warnings, reports, memory and clock, its
+// queued tasks, and the reads of its pid, ppid, argv and execArgv.
+watch("process", process, ["on", "addListener", "once", "prependListener", "prependOnceListener", "off", "removeListener", "removeAllListeners", "setMaxListeners", "emit", "chdir", "cwd", "umask", "dlopen", "binding", "_linkedBinding", "emitWarning", "setuid", "setgid", "seteuid", "setegid", "setgroups", "initgroups", "getuid", "geteuid", "getgid", "getegid", "getgroups", "setSourceMapsEnabled", "setUncaughtExceptionCaptureCallback", "nextTick", "hrtime", "uptime", "cpuUsage", "memoryUsage", "resourceUsage", "availableMemory", "constrainedMemory", "loadEnvFile", "getBuiltinModule", "getActiveResourcesInfo", "ref", "unref"]);
+watch("process", process, ["exit", "reallyExit", "kill", "abort"], true);
+watch("process.report", process.report, ["getReport", "writeReport"]);
+for (const key of ["pid", "ppid", "argv", "execArgv"]) {
+  let value = process[key];
+  Object.defineProperty(process, key, {
+    configurable: true,
+    enumerable: true,
+    get() {
+      act(`process.${key} read`);
+      return value;
+    },
+    set(next) {
+      act(`process.${key} set`);
+      value = next;
+    },
+  });
+}
+for (const [label, stream] of [["process.stdout", process.stdout], ["process.stderr", process.stderr]]) {
+  for (const key of ["write", "end"]) {
+    stream[key] = function () {
+      act(`${label}.${key}`);
+      // Nothing reaches the fixture's own stdout but its report.
+      return key === "write" ? true : this;
+    };
+  }
+}
+watch("globalThis", globalThis, ["setTimeout", "setInterval", "setImmediate", "queueMicrotask"]);
+
+// The clock, and the time zone and the language of the machine.
+const RealDate = Date;
+watch("Date", RealDate, ["now", "parse"]);
+watch("Date.prototype", RealDate.prototype, ["getDate", "getDay", "getFullYear", "getHours", "getMinutes", "getMonth", "getTimezoneOffset", "getYear", "setDate", "setFullYear", "setHours", "setMinutes", "setMonth", "setYear", "toDateString", "toString", "toTimeString", "toLocaleString", "toLocaleDateString", "toLocaleTimeString"]);
+const LocalDate = new Proxy(RealDate, {
+  apply(to, self, args) {
+    act("Date()");
+    return Reflect.apply(to, self, args);
+  },
+  construct(to, args, made) {
+    // Now, or a time read in the machine's own time zone.
+    if (args.length !== 1 || typeof args[0] === "string") act(`new Date${shown(args)}`);
+    return Reflect.construct(to, args, made === LocalDate ? to : made);
+  },
+});
+globalThis.Date = LocalDate;
+watch("performance", performance, ["now"]);
+// The machine as navigator gives it: its processors, language and system.
+for (const key of ["hardwareConcurrency", "language", "languages", "platform", "userAgent"]) {
+  if (!(key in navigator)) continue;
+  const read = () => Reflect.get(Object.getPrototypeOf(navigator), key, navigator);
+  Object.defineProperty(navigator, key, {
+    configurable: true,
+    enumerable: true,
+    get() {
+      act(`navigator.${key} read`);
+      return read();
+    },
+  });
+}
+watch("Intl", Intl);
+watch("String.prototype", String.prototype, ["localeCompare", "toLocaleLowerCase", "toLocaleUpperCase"]);
+for (const [label, prototype] of [["Number.prototype", Number.prototype], ["BigInt.prototype", BigInt.prototype], ["Array.prototype", Array.prototype]]) watch(label, prototype, ["toLocaleString"]);
+
+// Every read and change of process.env, through any of its traps.
 Object.defineProperty(process, "env", {
   configurable: true,
   enumerable: true,
   writable: true,
-  value: new Proxy(process.env, {
+  value: new Proxy(env, {
     get(to, key) {
-      if (typeof key === "string") read(key);
+      if (typeof key === "string") act(`process.env.${key} read`);
       return Reflect.get(to, key);
     },
     has(to, key) {
-      if (typeof key === "string") read(`${key}?`);
+      if (typeof key === "string") act(`process.env.${key} asked`);
       return Reflect.has(to, key);
     },
     ownKeys(to) {
-      read("*");
+      act("process.env listed");
       return Reflect.ownKeys(to);
     },
+    getOwnPropertyDescriptor(to, key) {
+      if (typeof key === "string") act(`process.env.${key} read`);
+      return Reflect.getOwnPropertyDescriptor(to, key);
+    },
     set(to, key, value) {
-      read(`${String(key)}=`);
+      act(`process.env.${String(key)} set`);
       return Reflect.set(to, key, value);
     },
+    defineProperty(to, key, descriptor) {
+      act(`process.env.${String(key)} set`);
+      return Reflect.defineProperty(to, key, descriptor);
+    },
     deleteProperty(to, key) {
-      read(`delete ${String(key)}`);
+      act(`process.env.${String(key)} removed`);
       return Reflect.deleteProperty(to, key);
     },
   }),
 });
 
-const snapshot = () => ({
-  listeners: Object.fromEntries(process.eventNames().map((name) => [String(name), process.listenerCount(name)])),
-  streams: [process.stdout, process.stderr].map((stream) => Object.fromEntries(stream.eventNames().map((name) => [String(name), stream.listenerCount(name)]))),
-  handles: process.getActiveResourcesInfo().sort(),
-  exitCode: process.exitCode === undefined ? null : process.exitCode,
-  globals: Object.getOwnPropertyNames(globalThis).sort(),
-});
-const changes = (from, to) => Object.fromEntries(Object.keys(from).filter((key) => JSON.stringify(from[key]) !== JSON.stringify(to[key])).map((key) => [key, { from: from[key], to: to[key] }]));
+// A module loaded or resolved in the build, by require or import(), which
+// reaches the disk or loads code: Module's own functions above catch
+// require and require.resolve, and these hooks import() too.
+if (typeof Module.registerHooks === "function") {
+  Module.registerHooks({
+    resolve(specifier, context, next) {
+      if (phase === "build") act(`module resolved(${String(specifier).slice(0, 60)})`);
+      return next(specifier, context);
+    },
+  });
+}
+
+// The objects whose own properties are watched: the global object, each
+// value it holds and its prototype, the constructors a namespace such as
+// Intl holds, the hidden intrinsics, the modules above, the module loader,
+// and process with its stdout and stderr.
+const watched = new Map();
+const keep = (name, value) => {
+  if (value === null || (typeof value !== "object" && typeof value !== "function") || [...watched.values()].includes(value)) return;
+  watched.set(name, value);
+  const prototype = typeof value === "function" && Reflect.getOwnPropertyDescriptor(value, "prototype");
+  if (prototype && prototype.value && typeof prototype.value === "object") keep(`${name}.prototype`, prototype.value);
+};
+keep("globalThis", globalThis);
+for (const key of Reflect.ownKeys(globalThis)) {
+  const descriptor = Reflect.getOwnPropertyDescriptor(globalThis, key);
+  const value = descriptor && ("value" in descriptor ? descriptor.value : globalThis[key]);
+  keep(String(key), value);
+  // By its descriptors, so that no getter runs, as process.stdin's would
+  // open a handle of its own.
+  if (value && typeof value === "object") {
+    for (const inner of Reflect.ownKeys(value)) {
+      const held = Reflect.getOwnPropertyDescriptor(value, inner);
+      if (held && typeof held.value === "function") keep(`${String(key)}.${String(inner)}`, held.value);
+    }
+  }
+}
+const generator = Object.getPrototypeOf(function* () {});
+const asyncGenerator = Object.getPrototypeOf(async function* () {});
+const arrayIterator = Object.getPrototypeOf([][Symbol.iterator]());
+for (const [name, value] of Object.entries({
+  "%TypedArray%": Object.getPrototypeOf(Int8Array),
+  "%AsyncFunction%": Object.getPrototypeOf(async () => {}).constructor,
+  "%GeneratorFunction%": generator.constructor,
+  "%Generator%": generator,
+  "%GeneratorPrototype%": generator.prototype,
+  "%AsyncGeneratorFunction%": asyncGenerator.constructor,
+  "%AsyncGenerator%": asyncGenerator,
+  "%AsyncGeneratorPrototype%": asyncGenerator.prototype,
+  "%IteratorPrototype%": Object.getPrototypeOf(arrayIterator),
+  "%AsyncIteratorPrototype%": Object.getPrototypeOf(asyncGenerator.prototype),
+  "%ArrayIteratorPrototype%": arrayIterator,
+  "%StringIteratorPrototype%": Object.getPrototypeOf(""[Symbol.iterator]()),
+  "%MapIteratorPrototype%": Object.getPrototypeOf(new Map()[Symbol.iterator]()),
+  "%SetIteratorPrototype%": Object.getPrototypeOf(new Set()[Symbol.iterator]()),
+  "%RegExpStringIteratorPrototype%": Object.getPrototypeOf(/a/[Symbol.matchAll]("")),
+})) keep(name, value);
+for (const [name, target] of modules) keep(`module ${name}`, target);
+keep("Module.prototype", Module.prototype);
+keep("Module._extensions", Module._extensions);
+keep("process", process);
+keep("process.stdout", process.stdout);
+keep("process.stderr", process.stderr);
+
+const FIELDS = ["value", "get", "set", "writable", "enumerable", "configurable"];
+const listeners = (emitter) => emitter.eventNames().map((name) => `${String(name)}:${emitter.listenerCount(name)}`);
+// What every watched object holds, and the state of the process, read
+// without an act.
+function snapshot() {
+  const at = phase;
+  phase = "snapshot";
+  const objects = new Map([...watched].map(([name, target]) => [name, new Map(Reflect.ownKeys(target).map((key) => [key, Reflect.getOwnPropertyDescriptor(target, key)]))]));
+  const values = {
+    "process.title": process.title,
+    "process.exitCode": process.exitCode,
+    "process.argv": JSON.stringify(process.argv),
+    "process.execArgv": JSON.stringify(process.execArgv),
+    "process.cwd()": Reflect.apply(cwd, process, []),
+    "process.umask()": Reflect.apply(umask, process, []),
+    "process.env": JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+    listeners: JSON.stringify([process, process.stdout, process.stderr].map(listeners)),
+    handles: JSON.stringify(process.getActiveResourcesInfo().sort()),
+  };
+  phase = at;
+  return { objects, values };
+}
+function changes(before, after) {
+  const found = [];
+  for (const [name, own] of after.objects) {
+    const was = before.objects.get(name);
+    for (const key of new Set([...was.keys(), ...own.keys()])) {
+      const a = was.get(key);
+      const b = own.get(key);
+      if (!a || !b || FIELDS.some((field) => !Object.is(a[field], b[field]))) found.push(`${name}.${String(key)}`);
+    }
+  }
+  for (const [name, value] of Object.entries(after.values)) if (!Object.is(before.values[name], value)) found.push(name);
+  return [...new Set(found)];
+}
 
 const before = snapshot();
-const kit = require(script);
+phase = "load";
+let kit;
+let loadError;
+try {
+  kit = require(script);
+} catch (err) {
+  loadError = String(err && err.message);
+}
+phase = "setup";
 const loaded = snapshot();
+const loadActs = acts.splice(0);
 
-phase = "build";
-const outcomes = corpus.map(({ object, argv }) => {
-  try {
-    return { taken: JSON.stringify(kit.build(object !== undefined ? kit.readObject(object) : kit.readArgv(argv))) };
-  } catch (err) {
-    return { refused: String(err && err.message) };
+// A value as the report gives it: as JSON writes it, a bigint as text.
+const text = (value) => JSON.stringify(value, (key, inner) => (typeof inner === "bigint" ? `${inner}n` : inner));
+(async () => {
+  const outcomes = [];
+  if (kit && typeof kit.build === "function") {
+    for (const { object, argv } of corpus) {
+      phase = "build";
+      try {
+        let built = kit.build(object !== undefined ? kit.readObject(object) : kit.readArgv(argv));
+        if (built && typeof built.then === "function") built = await built;
+        outcomes.push({ taken: text(built) });
+      } catch (err) {
+        outcomes.push({ refused: String(err && err.message) });
+      }
+      phase = "setup";
+    }
   }
-});
-const built = snapshot();
-phase = "report";
-
-const of = (list, at) => list.filter((entry) => entry.startsWith(`${at}: `));
-const report = {
-  exports: Object.keys(kit),
-  load: { calls: of(calls, "load"), env: of(env, "load"), changed: changes(before, loaded) },
-  build: { calls: of(calls, "build"), env: of(env, "build"), changed: changes(loaded, built), outcomes },
-};
-writeSync(1, `${JSON.stringify(report)}\n`);
-exit.call(process, 0);
+  const built = snapshot();
+  phase = "report";
+  const report = {
+    exports: kit ? Object.keys(kit) : [],
+    loadError,
+    load: { acts: loadActs, changed: changes(before, loaded) },
+    build: { acts: acts.splice(0), changed: changes(loaded, built), outcomes },
+  };
+  writeSync(1, `${JSON.stringify(report)}\n`);
+  exit.call(process, 0);
+})();

@@ -1,20 +1,19 @@
 "use strict";
 
-// What build() decides from a call's values alone, before any work, and
-// that it stays pure. makersmcp and MakersMCP-Api judge a call with the
-// installed kit's own readObject and build before a hosted job, loaded
-// from this script's exports and not as main, so a call musicfit refuses
-// for its values alone is never counted and then refused. With --video and
-// no --fps a time in frames waits for the video's rate, and every rule
-// that needs no rate is checked beside it.
+// What build() decides from a call's values alone, before any work.
+// makersmcp and MakersMCP-Api judge a call with the installed kit's own
+// readObject and build before a hosted job, loaded from this script's
+// exports and not as main, so a call musicfit refuses for its values alone
+// is never counted and then refused. With --video and no --fps a time in
+// frames waits for the video's rate, and every rule that needs no rate is
+// checked beside it. pure.test.js holds that build stays pure.
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
-const { fixture, dir, paramsOf } = require("./helpers");
-const { REFUSALS, NOT_NUMBERS, NUMBER_FLAGS, BOUNDS } = require("./cases");
+const { fixture, dir } = require("./helpers");
 const { parse, readArgv, readObject, build } = require("../skills/musicfit/scripts/musicfit");
 const { cut } = require("../skills/musicfit/scripts/lib/params");
 
@@ -157,52 +156,4 @@ test("a time the call alone decides is refused before any work beside a time in 
   assert.equal(once.status, 2, once.stderr);
   assert.equal(once.stderr, `musicfit: ${said}, and ${cut(job)} was left as it was\n`);
   assert.ok(fs.existsSync(job));
-});
-
-test("build stays pure: musicfit.js loaded in a process of its own, not as main, adds no listener, handle, exit code or global and reads no environment, and its build over a corpus of calls, through both readers, makes no call of fs, the network, child_process or worker_threads, which throw, and ends each call as it does here", () => {
-  const corpus = [];
-  const object = (more) => corpus.push({ object: { track: "/abs/song.mp3", ...more } });
-  const argv = (args) => corpus.push({ argv: args });
-  // Every option alone, the cases of the bounds and the refusals, each as
-  // the flags and as the parameters.
-  for (const more of [{ length: "30" }, { analyze: true }, { length: 30, json: true }, { length: "960f", fps: 30 }, { length: "29.333", fps: "30000/1001" }, { length: "30", voice: "/abs/vo.wav", duck: -12 }, { length: "12", video: "/abs/film.mp4", "video-sound": "keep" }, { length: "30", lufs: -16, end: "Fade", fade: 2, bpm: 124, meter: "3/4", out: "/abs/out" }]) {
-    object(more);
-    argv(argvOf({ track: "/abs/song.mp3", ...more }));
-  }
-  for (const [args] of REFUSALS) {
-    argv(args);
-    corpus.push({ object: paramsOf(args) });
-  }
-  for (const [flag, value] of BOUNDS) argv(["song.mp3", "--length", "30", flag, value]);
-  for (const [flag] of NUMBER_FLAGS) for (const value of NOT_NUMBERS) argv(["song.mp3", "--length", "30", flag, value]);
-  // The times beside a time in frames that waits for the video's rate,
-  // refused and taken, and the parameters' own refusals.
-  for (const more of [{ length: "0.5", hit: "10f" }, { length: "3601", drop: "10f" }, { length: "30", hit: "31", drop: "10f" }, { length: "0f" }, { length: "30", hit: "29.6", drop: "10f" }, { length: "300f", fade: "31" }, { length: "30", fade: "0f" }, { length: "30", hit: "-10f" }, { length: "1000f", hit: "10" }, { length: "72000f", hit: "3600" }, { length: "1000f", hit: "999f" }, { length: "30", hit: "0f", drop: "0f" }]) {
-    object({ video: "/abs/film.mp4", ...more });
-    argv(argvOf({ track: "/abs/song.mp3", video: "/abs/film.mp4", ...more }));
-  }
-  for (const more of [{ help: true }, { wat: 1 }, { length: "30", out: "a\0b" }, { length: [30] }, { length: "30", video: "v".repeat(4097) }, { length: "9".repeat(101) }]) object(more);
-  for (const args of [["--help"], ["-v"], ["--", "-1.wav", "--length", "30"], ["song.mp3", "--length=30", "--json"]]) argv(args);
-  const file = write("pure-corpus.json", corpus);
-  const run = spawnSync(process.execPath, [path.join(__dirname, "fixtures", "pure.js"), CLI, file], { encoding: "utf8", timeout: 60000 });
-  assert.equal(run.status, 0, run.stderr);
-  assert.equal(run.stderr, "");
-  const report = JSON.parse(run.stdout);
-  assert.deepEqual(report.exports.filter((name) => ["readArgv", "readObject", "build"].includes(name)).sort(), ["build", "readArgv", "readObject"]);
-  for (const phase of ["load", "build"]) {
-    assert.deepEqual(report[phase].calls, [], phase);
-    assert.deepEqual(report[phase].env, [], phase);
-    assert.deepEqual(report[phase].changed, {}, phase);
-  }
-  // Each call ends there as here, where nothing is stubbed.
-  const here = corpus.map(({ object, argv }) => {
-    try {
-      return { taken: JSON.stringify(build(object !== undefined ? readObject(object) : readArgv(argv))) };
-    } catch (err) {
-      return { refused: err.message };
-    }
-  });
-  assert.deepEqual(report.build.outcomes, here);
-  const refused = here.filter((outcome) => outcome.refused !== undefined).length;
-  assert.ok(refused > 40 && here.length - refused > 40, `${refused} refused of ${here.length}`);
 });
