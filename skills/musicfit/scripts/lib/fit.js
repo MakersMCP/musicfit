@@ -8,7 +8,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { RATE, decode, encodeWav, measure, measureFile, ready, quoted } = require("./audio");
+const { RATE, decode, encodeWav, measure, measureFile, ready, quoted, where } = require("./audio");
 const { probe, fits, ownSound, pastEnd, encodeAac, mux, mark, fpsText, PAST } = require("./video");
 const { RATE: ANALYSIS_RATE } = require("./analyze");
 const { analyzeInThread } = require("./thread");
@@ -16,7 +16,7 @@ const { plan } = require("./plan");
 const { assemble, speech, BLIP, floorOf, duck, normalize, setOver, addDipped, cameOut, setWhere, scale, attackNear } = require("./render");
 const { cues: makeCues, analysisCues, fitMarkdown, analysisMarkdown, heldAtCeiling } = require("./report");
 const { seamsPng } = require("./draw");
-const { claim, begin, sameFile, cuesAt, record, rename } = require("./out");
+const { claim, begin, sameFile, cuesAt, record, rename, pastDisk, PATH_MOST, NAME_MOST, ROOM, OUT_MOST } = require("./out");
 const { blocks } = require("./breathe");
 const { cut } = require("./params");
 const version = require("./version");
@@ -34,13 +34,20 @@ async function split(interleaved) {
   return { L, R };
 }
 
+// The most bytes a track's name takes as a folder's name, so that its
+// analysis folder, musicfit-<name>.analysis, is within the 255 bytes every
+// disk takes in a name.
+const SLUG_MOST = NAME_MOST - Buffer.byteLength("musicfit-.analysis");
+
 // The track's name as a folder name: its letters and digits in any script,
-// lower case, the rest as dashes, at most 60 of them. Accents come off
-// Latin letters only (café, şarkı); in other scripts the marks on a letter
-// are part of it, like the vowel signs of Hindi, Tamil or Thai and the й of
-// Russian, so names that differ only in them keep folders of their own. A
-// name cut short, or one with no letter or digit at all, ends in a short
-// hash of the whole name, so two such tracks never share a folder.
+// lower case, the rest as dashes, at most 60 of them, and at most SLUG_MOST
+// bytes, as 60 letters of 4 bytes take 240. Accents come off Latin letters
+// only (café, şarkı); in other scripts the marks on a letter are part of it,
+// like the vowel signs of Hindi, Tamil or Thai and the й of Russian, so
+// names that differ only in them keep folders of their own. A name cut
+// short, to its first 53, 219 bytes at the most with the hash, or one with
+// no letter or digit at all, ends in a short hash of the whole name, so two
+// such tracks never share a folder.
 function slug(file) {
   const name = path.basename(file).replace(/\.[^.]+$/, "").normalize("NFC");
   const hash = crypto.createHash("sha1").update(name).digest("hex").slice(0, 6);
@@ -54,7 +61,7 @@ function slug(file) {
     .replace(/^-+|-+$/g, "");
   if (!words) return `track-${hash}`;
   const chars = Array.from(words);
-  if (chars.length <= 60) return words;
+  if (chars.length <= 60 && Buffer.byteLength(words) <= SLUG_MOST) return words;
   return `${chars.slice(0, 53).join("").replace(/-+$/, "")}-${hash}`;
 }
 
@@ -76,19 +83,33 @@ const ADDRESS = /^[a-z][a-z0-9+.-]*:\/\//i;
 // a folder or may not be read is refused by its name. ffmpeg 8 says "Error
 // opening input: Permission denied" and names the file only on the line
 // after it, one of the closing lines reason() in audio.js leaves out, so
-// the run could not tell the track from the voice or the video.
+// the run could not tell the track from the voice or the video. The out
+// folder's path is looked at with them, as build() could not: whole, from
+// the folder the run started in, and by the disk each path is on or would be
+// made on, which has a bound of its own on a name (pastDisk() in out.js).
 function files(track, options) {
   if (typeof track !== "string" || !track) throw new Error("Give one track, for example: musicfit track.mp3 --length 30");
+  try {
+    process.cwd();
+  } catch {
+    throw new Error("The folder musicfit was started in is not there any more: run it from one that is there");
+  }
   const inputs = [track, options.voice, options.video].filter((name) => name !== undefined && name !== null);
   for (const name of inputs) {
     if (ADDRESS.test(name) && !fs.existsSync(name)) throw new Error(`Cannot read ${quoted(name)}: musicfit reads files, not addresses, so give it the file saved from that address`);
+    // As ffmpeg is given it, whole from the folder the run started in, which
+    // build() could not know.
+    const size = Buffer.byteLength(where(name));
+    if (size > PATH_MOST) throw new Error(`Cannot read ${cut(name)}: from the folder musicfit runs in its whole path is ${size} bytes, longer than any file's path: give it from a folder nearer the root`);
+    const past = pastDisk(where(name));
+    if (past) throw new Error(`Cannot read ${cut(name)}: ${past}`);
   }
   const denied = (err) => err.code === "EACCES" || err.code === "EPERM";
   // Each name cut after 100 characters, as every value a refusal shows is
   // (see cut() in params.js), and what the system said in words, never its
   // own message, which holds the whole path.
   const refused = (name, err) => {
-    const why = err.code === "ENOENT" || err.code === "ENOTDIR" ? "no such file" : denied(err) ? "permission denied" : err.code === "ELOOP" ? "it goes through a loop of links" : err.code === "ENAMETOOLONG" ? "its name is too long" : err.code || err.message;
+    const why = err.code === "ENOENT" || err.code === "ENOTDIR" ? "no such file" : denied(err) ? "permission denied" : err.code === "ELOOP" ? "it goes through a loop of links" : err.code === "ENAMETOOLONG" ? "it goes through a link to a name too long for its disk" : err.code || err.message;
     return new Error(`Cannot read ${cut(name)}: ${why}`);
   };
   for (const name of inputs) {
@@ -105,6 +126,12 @@ function files(track, options) {
       throw refused(name, err);
     }
   }
+  // With room for what the run makes in it.
+  const dir = outDir(track, options);
+  const size = Buffer.byteLength(path.resolve(dir));
+  if (size > OUT_MOST) throw new Error(`Cannot write to ${cut(dir)}: from the folder musicfit runs in its whole path is ${size} bytes, and an out folder takes at most ${OUT_MOST}, as musicfit makes paths up to ${ROOM} bytes longer in it: give a shorter --out, or run musicfit from a folder nearer the root`);
+  const past = pastDisk(path.resolve(dir), ROOM);
+  if (past) throw new Error(`Cannot write to ${cut(dir)}: ${past}: give another --out`);
 }
 
 // options: { length, hit, drop, fps, voice, duck, video, videoSound, lufs,
@@ -470,4 +497,4 @@ async function make(track, options, run, video, writes) {
   return { cues: c, analysis: a, plan: p };
 }
 
-module.exports = { fit, files, slug, outDir };
+module.exports = { fit, files, slug, outDir, ADDRESS };

@@ -41,8 +41,15 @@ function pathSetting() {
 // every call: PATH holds its whole folders alone (wholePath in
 // lib/program.js), so a program ffmpeg starts by a bare name, as a wrapper
 // in its place starts the real one, finds none through an empty entry, "."
-// or another relative one, which would name the folder it runs in.
-const handedOn = () => wholePath(process.env);
+// or another relative one, which would name the folder it runs in. A TMPDIR
+// named from the folder musicfit was started in, as ./tmp, is whole too, as
+// some calls run in the run's hidden folder, where such a wrapper would make
+// its files; ffmpeg reads none. Windows names its temp folder otherwise.
+function handedOn() {
+  const env = wholePath(process.env);
+  if (process.platform !== "win32" && env.TMPDIR) env.TMPDIR = path.resolve(env.TMPDIR);
+  return env;
+}
 
 // A file as ffmpeg is given it: by its full path, since ffmpeg takes a name
 // whose part before a colon is all letters and digits (9:16.mp4) for a

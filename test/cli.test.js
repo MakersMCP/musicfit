@@ -983,19 +983,26 @@ test("a time, a number or a word past 100 characters is refused in its flag's ow
   assert.throws(() => parse(["song.mp3", "--video", "film.mp4", "--length", `${" ".repeat(97)}300f`]), /^Error: --length takes a time/);
 });
 
-test("a path past 4096 bytes names no file and is refused with exit 2 before any work, the track's and --voice's, --video's and --out's, and one of 4096 bytes is taken", () => {
+test("a path past 4095 bytes names no file and is refused with exit 2 before any work, the track's and --voice's, --video's and --out's, an --out past 4042 bytes leaves no room for what musicfit makes in it, and a path of 4095 bytes is taken", () => {
+  // Folders of 250 bytes, and the rest of the path's bytes in its last name.
+  const deep = (bytes, letter = "a") => {
+    let at = "";
+    while (Buffer.byteLength(at) + 256 < bytes) at += `/${"d".repeat(250)}`;
+    return `${at}/${letter.repeat(bytes - Buffer.byteLength(at) - 1)}`;
+  };
   for (const [args, said] of [
-    [["a".repeat(4097), "--length", "10"], `The track's name is 4097 bytes, longer than any file's path: ${"a".repeat(100)}...`],
+    [[deep(4096), "--length", "10"], `The track's name is 4096 bytes, longer than any file's path: ${deep(4096).slice(0, 100)}...`],
     [["a.mp3", "--length", "10", "--voice", "v".repeat(5000)], `--voice takes a path, and was given 5000 bytes, longer than any file's path: ${"v".repeat(100)}...`],
-    [["a.mp3", "--length", "10", "--video", "\u00e9".repeat(2049)], `--video takes a path, and was given 4098 bytes, longer than any file's path: ${"\u00e9".repeat(100)}...`],
-    [["a.mp3", "--length", "10", "--out", "o".repeat(4097)], `--out takes a path, and was given 4097 bytes, longer than any file's path: ${"o".repeat(100)}...`],
+    [["a.mp3", "--length", "10", "--video", `/${"é".repeat(2048)}`], `--video takes a path, and was given 4097 bytes, longer than any file's path: /${"é".repeat(99)}...`],
+    [["a.mp3", "--length", "10", "--out", deep(4096)], `--out takes a path, and was given 4096 bytes, longer than any file's path: ${deep(4096).slice(0, 100)}...`],
+    [["a.mp3", "--length", "10", "--out", deep(4043)], `--out takes a folder of at most 4042 bytes, as musicfit makes paths up to 53 bytes longer in it, and was given 4043 bytes: ${deep(4043).slice(0, 100)}...`],
   ]) {
     assert.throws(() => parse(args), { message: said });
   }
-  assert.equal(parse(["a".repeat(4096), "--length", "10", "--voice", "v".repeat(4096)]).voice.length, 4096);
-  const run = spawnSync(process.execPath, [CLI, "a.mp3", "--length", "10", "--out", "o".repeat(4097)], { cwd: dir, encoding: "utf8" });
+  assert.equal(parse([deep(4095), "--length", "10", "--voice", deep(4095, "v"), "--out", deep(4042, "o")]).voice.length, 4095);
+  const run = spawnSync(process.execPath, [CLI, "a.mp3", "--length", "10", "--out", deep(4043)], { cwd: dir, encoding: "utf8" });
   assert.equal(run.status, 2);
-  assert.ok(run.stderr.startsWith(`musicfit: --out takes a path, and was given 4097 bytes, longer than any file's path: ${"o".repeat(100)}...\n\nUsage:`), run.stderr.slice(0, 300));
+  assert.ok(run.stderr.startsWith(`musicfit: --out takes a folder of at most 4042 bytes, as musicfit makes paths up to 53 bytes longer in it, and was given 4043 bytes: ${deep(4043).slice(0, 100)}...\n\nUsage:`), run.stderr.slice(0, 300));
 });
 
 test("a run that works and is asked for JSON writes the cues it prints with each character that acts on a terminal or hides in text as its escape, so a name in them turns no text around, and they read back as they are", () => {
@@ -1044,13 +1051,14 @@ test("--json is read as the options are read: a -- that is an option's value end
   assert.equal(after.stdout, "");
 });
 
-test("a track, a voice or a video refused before any work is named cut after 100 characters, and what the system said of it in words, a loop of links and a name too long among them", { skip: process.platform === "win32" ? "it makes a loop of links" : false }, () => {
+test("a track, a voice or a video refused before any work is named cut after 100 characters, and what the system said of it in words, a loop of links among them, and one that holds a name no disk takes is refused before that, in build's words, the name cut the same way", { skip: process.platform === "win32" ? "it makes a loop of links" : false }, () => {
   const { cut } = require("../skills/musicfit/scripts/lib/params");
   const deep = path.join(dir, "a".repeat(60), "b".repeat(60), "missing.wav");
   const loop = path.join(dir, "loop-track.wav");
   fs.symlinkSync(loop, loop);
-  const long = path.join(dir, `${"n".repeat(300)}.wav`);
-  for (const [input, why] of [[deep, "no such file"], [loop, "it goes through a loop of links"], [long, "its name is too long"]]) {
+  const name = `${"n".repeat(300)}.wav`;
+  const long = path.join(dir, name);
+  for (const [input, why] of [[deep, "no such file"], [loop, "it goes through a loop of links"]]) {
     for (const args of [[input, "--length", "10"], [fixture("house").file, "--length", "10", "--voice", input]]) {
       const run = spawnSync(process.execPath, [CLI, ...args, "--out", path.join(dir, "refused-cut")], { cwd: dir, encoding: "utf8" });
       assert.equal(run.status, 1, run.stderr);
@@ -1058,6 +1066,12 @@ test("a track, a voice or a video refused before any work is named cut after 100
     }
   }
   assert.ok(cut(deep).endsWith("..."));
+  for (const [args, label] of [[[long, "--length", "10"], "The track's path"], [[fixture("house").file, "--length", "10", "--voice", long], "--voice"]]) {
+    const run = spawnSync(process.execPath, [CLI, ...args, "--out", path.join(dir, "refused-cut")], { cwd: dir, encoding: "utf8" });
+    assert.equal(run.status, 2, run.stderr);
+    assert.ok(run.stderr.startsWith(`musicfit: ${label} holds a name of 304 characters, longer than the 255 a disk takes in one name: ${"n".repeat(100)}...\n\nUsage:`), run.stderr.slice(0, 300));
+  }
+  assert.equal(cut(name), `${"n".repeat(100)}...`);
 });
 
 test("the last line a run writes leaves the process whole before it ends, on a pipe that is full and read late: a refusal's JSON before any work and a failure's after it, which the process no longer drops by ending at once, and the line of a stop on stderr, which the stop no longer drops when the pipe answers that it is full", { skip: process.platform !== "linux" ? "it sets a pipe's size, as Linux lets it" : false }, (t) => {

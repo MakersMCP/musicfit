@@ -1579,12 +1579,13 @@ test("a run that has put its files in place ends well, though a dead run's hidde
   }
 });
 
-test("an out folder whose name is too long, or below a folder that may not be entered, is refused before any work", { skip: notRoot.skip }, () => {
+test("an out folder whose name is too long, or below a folder that may not be entered, is refused before any work: a name past 255 characters as the parameters are taken, with exit 2", { skip: notRoot.skip }, () => {
   const { file } = fixture("house");
   const long = path.join(dir, "a".repeat(300));
   const named = cli([file, "--length", "12", "--out", long]);
-  assert.equal(named.status, 1);
-  assert.equal(named.stderr, `musicfit: Cannot write to ${long}: its name is too long\n`);
+  assert.equal(named.status, 2);
+  assert.ok(named.stderr.startsWith(`musicfit: --out holds a name of 300 characters, longer than the 255 a disk takes in one name: ${"a".repeat(100)}...\n\nUsage:`), named.stderr.slice(0, 300));
+  assert.ok(!fs.existsSync(long));
   // May be written in, not entered: nothing can be made in it.
   const locked = path.join(dir, "locked-out");
   fs.mkdirSync(locked);

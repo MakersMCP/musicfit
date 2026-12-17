@@ -3,11 +3,11 @@
 
 const os = require("node:os");
 const path = require("node:path");
-const { fit, files, outDir } = require("./lib/fit");
+const { fit, files, outDir, ADDRESS } = require("./lib/fit");
 const { underVideo, oneLine, toJson } = require("./lib/report");
 const { probe, fpsText } = require("./lib/video");
 const { quoted, stopChildren } = require("./lib/audio");
-const { stopAll } = require("./lib/out");
+const { stopAll, PATH_MOST, NAME_MOST, ROOM, OUT_MOST } = require("./lib/out");
 const version = require("./lib/version");
 
 const USAGE = `Usage: musicfit <track> --length <time> [options]
@@ -83,8 +83,8 @@ const SWITCHES = { "--analyze": "analyze", "--json": "json" };
 // The options that take a time or a number, which the parameters may give
 // as a JSON number too.
 const NUMBERS = new Set(["length", "hit", "drop", "fade", "fps", "duck", "lufs", "bpm", "meter"]);
-// No file's path is longer: a value past it names no file.
-const PATH_MOST = 4096;
+// PATH_MOST and OUT_MOST (lib/out.js) bound a path and an out folder's path,
+// in bytes, and NAME_MOST a name in one, in characters.
 // No time, number or word an option takes is longer, and one past it is
 // refused in that option's own words before any pattern reads it: the
 // pattern of a number took 14 s on 128 KiB of digits, the longest word of
@@ -139,6 +139,26 @@ function parseTime(name, value, fps) {
 
 // A time given in frames, as text: a JSON number is seconds.
 const inFrames = (value) => word(value) !== null && /^\s*\d+(?:\.\d+)?f\s*$/i.test(value);
+
+// The fewest bytes a path takes once it is made whole, from whatever folder
+// a run starts in, and the words that say so of a relative one: a whole
+// path as it is once its . and .. are read, a relative one after the root
+// at the least, the .. it starts with climbing there.
+function whole(value) {
+  const plain = path.normalize(String(value));
+  if (path.isAbsolute(plain)) return [Buffer.byteLength(plain), ""];
+  const parts = plain.split(path.sep);
+  let up = 0;
+  while (parts[up] === "..") up++;
+  return [1 + Buffer.byteLength(parts.slice(up).join(path.sep)), " at the least from any folder"];
+}
+
+// A name of a file or a folder in a path that no disk takes, past NAME_MOST
+// characters, or undefined.
+const longName = (value) =>
+  String(value)
+    .split(process.platform === "win32" ? /[\\/]/ : "/")
+    .find((name) => name.length > NAME_MOST);
 
 // A word an option takes in any case, or "" past WORD_MOST, which none is.
 const lower = (value) => (word(value) || "").toLowerCase();
@@ -228,12 +248,30 @@ function build(r) {
   // An object of the options' own names, as both readers take no other:
   // makersmcp reads its fact analyze_fps from the line that reads raw.fps.
   const raw = Object.fromEntries(r.raw);
-  // Bounded before any work: a path past PATH_MOST names no file, and only
-  // the parameters carry values this long.
-  const bytes = (value) => Buffer.byteLength(String(value));
-  const long = (value) => bytes(value) > PATH_MOST;
-  for (const input of rest) if (long(input)) throw new Error(`The track's name is ${bytes(input)} bytes, longer than any file's path: ${cut(input)}`);
-  for (const key of ["voice", "video", "out"]) if (raw[key] !== undefined && long(raw[key])) throw new Error(`--${key} takes a path, and was given ${bytes(raw[key])} bytes, longer than any file's path: ${cut(raw[key])}`);
+  // Bounded before any work: a path past PATH_MOST as it is given, or as a
+  // whole path from any folder a run starts in, names no file (whole()), and
+  // an out folder past OUT_MOST leaves no room for what musicfit makes in it.
+  // Only the parameters carry values this long, and one past PATH_MOST is not
+  // read for its folders. A name past NAME_MOST characters is on no disk;
+  // one its own disk does not take is told once the parameters are taken,
+  // before any work (files() in lib/fit.js), as is an address, a part of
+  // which can be longer than any name.
+  const sizes = (value) => (Buffer.byteLength(String(value)) > PATH_MOST ? [Buffer.byteLength(String(value)), ""] : whole(value));
+  for (const input of rest) {
+    const [size, from] = sizes(input);
+    if (size > PATH_MOST) throw new Error(`The track's name is ${size} bytes${from}, longer than any file's path: ${cut(input)}`);
+  }
+  for (const key of ["voice", "video", "out"]) {
+    if (raw[key] === undefined) continue;
+    const [size, from] = sizes(raw[key]);
+    if (size > PATH_MOST) throw new Error(`--${key} takes a path, and was given ${size} bytes${from}, longer than any file's path: ${cut(raw[key])}`);
+    if (key === "out" && size > OUT_MOST) throw new Error(`--out takes a folder of at most ${OUT_MOST} bytes, as musicfit makes paths up to ${ROOM} bytes longer in it, and was given ${size} bytes${from}: ${cut(raw[key])}`);
+  }
+  for (const [label, value] of [["The track's path", rest[0]], ["--voice", raw.voice], ["--video", raw.video], ["--out", raw.out]]) {
+    if (value === undefined || (label !== "--out" && ADDRESS.test(value))) continue;
+    const name = longName(value);
+    if (name !== undefined) throw new Error(`${label} holds a name of ${name.length} characters, longer than the ${NAME_MOST} a disk takes in one name: ${cut(name)}`);
+  }
   // An example run as the run itself came: a command line after flags, the
   // parameters' object after the parameters, which a reader writes to a file.
   const example = (argv, object) => (r.from === "params" ? object : argv);

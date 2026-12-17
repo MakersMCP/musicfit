@@ -17,6 +17,7 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { oneLine, toJson } = require("./report");
+const { cut } = require("./params");
 
 // The names musicfit writes in its folder.
 const OUTPUTS = ["fitted.wav", "mix.wav", "cues.json", "seams.png", "FIT.md"];
@@ -48,8 +49,8 @@ const WHY = { EACCES: "permission denied", EPERM: "permission denied", EROFS: "t
 // tried where it does not return, such as /proc): the nearest folder that
 // exists has to be one, and one this user may write in and enter. A link to
 // a folder that is not there on the way is refused, and so is a drive or a
-// share that is not there, a folder on the way that may not be entered, and
-// a name too long for the disk.
+// share that is not there, and a folder on the way that may not be entered.
+// A name too long for its disk is refused before this (pastDisk()).
 function writable(dir) {
   let at = path.resolve(dir);
   // A folder on the way, named as the user named the out folder.
@@ -59,9 +60,10 @@ function writable(dir) {
     try {
       s = fs.lstatSync(at);
     } catch (err) {
-      // Not there, or a file on the way, which is told below. Anything else
-      // would fail the run just the same once it has done its work.
-      if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw new Error(`Cannot write to ${dir}: ${plainly(err)}`);
+      // Not there, or a file on the way, or a link on the way to a name too
+      // long for its disk, which are told below. Anything else would fail
+      // the run just the same once it has done its work.
+      if (!["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes(err.code)) throw new Error(`Cannot write to ${dir}: ${plainly(err)}`);
     }
     if (s && s.isSymbolicLink()) throw new Error(`Cannot write to ${dir}: ${named(at)} is a link to ${fs.readlinkSync(at)}, which is not there`);
     const up = path.dirname(at);
@@ -852,6 +854,58 @@ function swap(state) {
 // alone when it could not be renamed.
 const KEPT = "musicfit-kept.txt";
 
+// No file's path is longer, in bytes: Linux's bound of 4096 counts the NUL
+// at its end.
+const PATH_MOST = 4095;
+// No disk takes a longer name of a file or a folder. NTFS counts it in
+// characters of UTF-16, on Linux too, and ext4 and APFS in bytes, of which a
+// name has as many as characters at the least. So a name given is held to it
+// in characters, and asked of its own disk after that (pastDisk()), and a
+// name musicfit makes is held to it in bytes, which all of them take.
+const NAME_MOST = 255;
+// The most a run makes below its out folder's own path, in bytes: its hidden
+// folder, of a pid of up to 7 digits, Linux's most, with the longest path it
+// holds (a round of a video's sound in .tmp, as fit.js aac() names it, the
+// note of a kept folder, an earlier file in .old), the kept folder with its
+// note, and the lock. An out folder is held to PATH_MOST less this, so that
+// no path of the run's passes it. Windows has longer pids, and no such bound.
+const PID = "9".repeat(7);
+const ROOM = Math.max(
+  ...[`.musicfit-part-${PID}-00000000/.tmp/sound.m4a.0.m4a`, `.musicfit-part-${PID}-00000000/${KEPT}`, `.musicfit-part-${PID}-00000000/.old/${NAMES.reduce((a, b) => (a.length >= b.length ? a : b))}`, `musicfit-kept-${PID}-00000000/${KEPT}`, LOCK].map(
+    (inside) => Buffer.byteLength(`/${inside}`),
+  ),
+);
+const OUT_MOST = PATH_MOST - ROOM;
+
+// Why nothing can be at `target`, a whole path, on the disk it is on or
+// would be made on, in the words that follow its name in a refusal, or null.
+// The disk is asked, by lstat, which answers ENAMETOOLONG where an open or a
+// mkdir would and makes nothing. It stops at the first folder that is not
+// there, so each name after the last that is there is asked for right under
+// that one. The system answers the same where a whole path is longer than it
+// takes, 1023 bytes on macOS, so a path as long, but of names of one letter,
+// is asked first, `room` bytes longer for what a run makes in an out folder.
+function pastDisk(target, room = 0) {
+  const asked = (at) => {
+    try {
+      fs.lstatSync(at);
+      return "there";
+    } catch (err) {
+      return err.code;
+    }
+  };
+  let at = target;
+  while (asked(at) !== "there" && path.dirname(at) !== at) at = path.dirname(at);
+  // A link that leads nowhere, or a drive that is not there, which whatever
+  // looks at the path next says.
+  if (!fs.existsSync(at)) return null;
+  const size = Buffer.byteLength(target);
+  const rest = size + room - Buffer.byteLength(at);
+  if (asked(`${at}${`${path.sep}a`.repeat(rest >> 1)}${"a".repeat(rest % 2)}`) === "ENAMETOOLONG") return `its whole path is ${size} bytes${room ? `, ${size + room} with what musicfit makes in it` : ""}, longer than the system takes`;
+  const name = target.slice(at.length).split(path.sep).find((each) => each && asked(`${at}${path.sep}${each}`) === "ENAMETOOLONG");
+  return name === undefined ? null : `it holds a name of ${Buffer.byteLength(name)} bytes, ${cut(name)}, longer than its disk takes`;
+}
+
 function keep(state, earlierStuck, newStuck) {
   // Only the earlier files are kept: the new ones moved back go.
   try {
@@ -1008,4 +1062,4 @@ function sweep(folder) {
   }
 }
 
-module.exports = { OUTPUTS, NAMES, LOCK, writable, claim, begin, stopAll, sweep, earlier, listed, sameFile, cuesAt, record, rename };
+module.exports = { OUTPUTS, NAMES, LOCK, PATH_MOST, NAME_MOST, ROOM, OUT_MOST, pastDisk, writable, claim, begin, stopAll, sweep, earlier, listed, sameFile, cuesAt, record, rename };
