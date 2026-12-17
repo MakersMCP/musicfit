@@ -195,12 +195,33 @@ test("the purity fixture ends on its own, with a clear word, where a kit leaves 
   assert.equal(report.stderr, "pure.js: the kit left a handle open (Timeout), so the fixture ends the process itself\n");
 });
 
+test("the purity fixture notes, as no act, what a load makes in memory and its reads of the clock, and keeps the clock an act in a build: at load a BlockList, an address, an Intl object and Date.now are noted and a socket is an act; in a build Date.now and an Intl object are acts, refused, and a BlockList is noted and goes on", () => {
+  const top = `const list = new net.BlockList();
+list.addAddress("10.0.0.1");
+net.SocketAddress.parse("127.0.0.1:80");
+new net.SocketAddress({ address: "127.0.0.1", port: 80 });
+const began = Date.now();
+const words = new Intl.Segmenter("en", { granularity: "word" });
+const socket = new net.Socket();`;
+  const report = purity(kitWith("noted", top, ["Date.now()", "new net.BlockList()", 'new Intl.Segmenter("en")']), [{ argv: ["0"] }, { argv: ["1"] }, { argv: ["2"] }]);
+  assert.equal(report.loadError, undefined);
+  // Each of them, and what Node's own code does for them in memory, as the
+  // list's addAddress asks net.SocketAddress.isSocketAddress: nothing else.
+  for (const each of ["load: new net.BlockList()", "load: net.SocketAddress.parse(127.0.0.1:80)", "load: new net.SocketAddress()", "load: Date.now()", "load: new Intl.Segmenter(en)"]) assert.ok(report.load.noted.includes(each), `${each} in ${JSON.stringify(report.load.noted)}`);
+  for (const each of report.load.noted) assert.match(each, /^load: (new net\.BlockList\(\)|(new )?net\.SocketAddress\b.*|Date\.now\(\)|new Intl\.Segmenter\(en\))$/);
+  assert.deepEqual([report.load.acts, report.load.changed], [["load: new net.Socket()"], []]);
+  assert.deepEqual([report.build.acts, report.build.noted], [["build: Date.now()", "build: new Intl.Segmenter(en)"], ["build: new net.BlockList()"]]);
+  assert.match(report.build.outcomes[0].refused, /^PURE STUB Date\.now\(\)$/);
+  assert.ok(report.build.outcomes[1].taken !== undefined, JSON.stringify(report.build.outcomes[1]));
+  assert.match(report.build.outcomes[2].refused, /^PURE STUB new Intl\.Segmenter\(en\)$/);
+});
+
 test("the purity fixture outlives a load that ends the process, and says so, and finds nothing in a kit with no act", () => {
   const ends = purity(kitWith("ends", "process.exit(0);"), [{ object: {} }]);
   assert.match(ends.loadError, /^PURE STUB process\.exit\(0\)$/);
   assert.deepEqual(ends.load.acts, ["load: process.exit(0)"]);
   const clean = purity(kitWith("clean", "const leak = new Date(0).getTime() + Date.UTC(2026, 0, 1) + Number(\"1.5\");"), [{ object: {} }, { object: { a: 1 } }]);
-  assert.deepEqual([clean.loadError, clean.load, clean.build.acts, clean.build.changed, clean.stderr], [undefined, { acts: [], changed: [] }, [], [], ""]);
+  assert.deepEqual([clean.loadError, clean.load, clean.build.acts, clean.build.noted, clean.build.changed, clean.stderr], [undefined, { acts: [], noted: [], changed: [] }, [], [], [], ""]);
   assert.deepEqual(clean.build.outcomes, [{ taken: '{"pure":true}' }, { taken: '{"pure":true}' }]);
 });
 
@@ -236,7 +257,7 @@ test("musicfit's build stays pure: musicfit.js loaded in a process of its own, n
   const report = purity(CLI, corpus);
   assert.equal(report.loadError, undefined);
   assert.deepEqual(report.exports.filter((name) => ["readArgv", "readObject", "build"].includes(name)).sort(), ["build", "readArgv", "readObject"]);
-  assert.deepEqual([report.load, report.build.acts, report.build.changed, report.stderr], [{ acts: [], changed: [] }, [], [], ""]);
+  assert.deepEqual([report.load, report.build.acts, report.build.noted, report.build.changed, report.stderr], [{ acts: [], noted: [], changed: [] }, [], [], [], ""]);
   // Each call ends there as here, where nothing is stubbed.
   const here = corpus.map(({ object, argv }) => {
     try {
