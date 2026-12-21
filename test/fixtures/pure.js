@@ -38,11 +38,15 @@
 //
 // Noted, and no act: at load, the clock read (Date.now, a Date of now,
 // performance.now, process.hrtime and uptime) and an object of Intl made,
-// as a kit may read the time or make a list of words once as it loads,
-// both acts in the build, whose verdict holds whatever the time or the
-// machine; and at load and in the build, a list of addresses or an address
-// made in memory (net.BlockList, net.SocketAddress), which reaches nothing
-// outside the process.
+// as a kit may read the time or make a list of words once as it loads; and
+// at load and in the build, a list of addresses or an address made in
+// memory (net.BlockList, net.SocketAddress), which reaches nothing outside
+// the process, and an Intl.Segmenter of graphemes, which splits a text by
+// Unicode's own rules (UAX #29) whatever the machine's language, with each
+// segment() of it in the build. Everything else of these is an act in the
+// build, whose verdict holds whatever the time or the machine: the clock
+// read, any other object of Intl made, a function of Intl called, and each
+// use of an object of Intl, one made at load too.
 //
 // State, compared before and after the load and after the build: every
 // own property, its symbols too, of the global object, of each built-in
@@ -114,8 +118,8 @@ function fromNode() {
 // so; a read of the "machine", its clock or its language, only noted at
 // load, where a kit may read it once, and an act in the build, whose
 // verdict holds whatever the time or the machine; and an object made in
-// "memory" alone, as a list of addresses, noted at load and in the build,
-// no act at either.
+// "memory" alone, as a list of addresses or a Segmenter of graphemes, noted
+// at load and in the build, no act at either.
 function act(what, kind = "act") {
   if (phase === "load" && !fromLoader()) {
     if (kind === "machine" || kind === "memory") {
@@ -162,7 +166,7 @@ function watch(label, target, keys = Reflect.ownKeys(target), kind = "act") {
           return Reflect.apply(to, self, args);
         },
         construct(to, args, made) {
-          act(`new ${name}${shown(args)}`, kind);
+          act(`new ${name}${shown(args)}`, name === "Intl.Segmenter" && ofGraphemes(() => Reflect.construct(to, args)) ? "memory" : kind);
           return Reflect.construct(to, args, made === proxy ? to : made);
         },
       });
@@ -277,6 +281,43 @@ for (const key of ["hardwareConcurrency", "language", "languages", "platform", "
       return read();
     },
   });
+}
+// Whether the Segmenter `given` returns splits a text into graphemes, as
+// one does by default.
+const { resolvedOptions, segment } = Intl.Segmenter.prototype;
+function ofGraphemes(given) {
+  try {
+    return Reflect.apply(resolvedOptions, given(), []).granularity === "grapheme";
+  } catch {
+    return false;
+  }
+}
+// Each use in the build of an object of Intl, made there or at load, where
+// it was noted: a method of its prototype called, a getter read, and a
+// function a getter gave called, as a Collator's compare taken at load.
+function used(name, fn, read = false) {
+  if (!proxies.has(fn)) {
+    proxies.set(
+      fn,
+      new Proxy(fn, {
+        apply(to, self, args) {
+          if (phase === "build") act(read ? `${name} read` : `${name}${shown(args)}`, to === segment && ofGraphemes(() => self) ? "memory" : "machine");
+          const given = Reflect.apply(to, self, args);
+          return typeof given === "function" ? used(name, given) : given;
+        },
+      }),
+    );
+  }
+  return proxies.get(fn);
+}
+for (const name of Reflect.ownKeys(Intl)) {
+  const { prototype } = Object(Intl[name]);
+  for (const key of prototype ? Reflect.ownKeys(prototype) : []) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(prototype, key);
+    const held = "value" in descriptor ? "value" : "get";
+    if (key === "constructor" || typeof descriptor[held] !== "function") continue;
+    Reflect.defineProperty(prototype, key, { ...descriptor, [held]: used(`Intl.${String(name)}.prototype.${String(key)}`, descriptor[held], held === "get") });
+  }
 }
 watch("Intl", Intl, Reflect.ownKeys(Intl), "machine");
 watch("String.prototype", String.prototype, ["localeCompare", "toLocaleLowerCase", "toLocaleUpperCase"]);

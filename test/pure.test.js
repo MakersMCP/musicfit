@@ -203,17 +203,64 @@ new net.SocketAddress({ address: "127.0.0.1", port: 80 });
 const began = Date.now();
 const words = new Intl.Segmenter("en", { granularity: "word" });
 const socket = new net.Socket();`;
-  const report = purity(kitWith("noted", top, ["Date.now()", "new net.BlockList()", 'new Intl.Segmenter("en")']), [{ argv: ["0"] }, { argv: ["1"] }, { argv: ["2"] }]);
+  const report = purity(kitWith("noted", top, ["Date.now()", "new net.BlockList()", 'new Intl.Collator("en")']), [{ argv: ["0"] }, { argv: ["1"] }, { argv: ["2"] }]);
   assert.equal(report.loadError, undefined);
   // Each of them, and what Node's own code does for them in memory, as the
   // list's addAddress asks net.SocketAddress.isSocketAddress: nothing else.
   for (const each of ["load: new net.BlockList()", "load: net.SocketAddress.parse(127.0.0.1:80)", "load: new net.SocketAddress()", "load: Date.now()", "load: new Intl.Segmenter(en)"]) assert.ok(report.load.noted.includes(each), `${each} in ${JSON.stringify(report.load.noted)}`);
   for (const each of report.load.noted) assert.match(each, /^load: (new net\.BlockList\(\)|(new )?net\.SocketAddress\b.*|Date\.now\(\)|new Intl\.Segmenter\(en\))$/);
   assert.deepEqual([report.load.acts, report.load.changed], [["load: new net.Socket()"], []]);
-  assert.deepEqual([report.build.acts, report.build.noted], [["build: Date.now()", "build: new Intl.Segmenter(en)"], ["build: new net.BlockList()"]]);
+  assert.deepEqual([report.build.acts, report.build.noted], [["build: Date.now()", "build: new Intl.Collator(en)"], ["build: new net.BlockList()"]]);
   assert.match(report.build.outcomes[0].refused, /^PURE STUB Date\.now\(\)$/);
   assert.ok(report.build.outcomes[1].taken !== undefined, JSON.stringify(report.build.outcomes[1]));
-  assert.match(report.build.outcomes[2].refused, /^PURE STUB new Intl\.Segmenter\(en\)$/);
+  assert.match(report.build.outcomes[2].refused, /^PURE STUB new Intl\.Collator\(en\)$/);
+});
+
+test("the purity fixture notes, as no act, an Intl.Segmenter of graphemes made in a build, and its segment() there, whether the Segmenter was made at load or in the build, as it splits a text the same whatever the machine's language, and the call goes on", () => {
+  const top = 'const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });';
+  const acts = ['Array.from(graphemes.segment("e\\u0301x"), (part) => part.segment).length', '[...new Intl.Segmenter("tr", { granularity: "grapheme" }).segment("ab")].length', "new Intl.Segmenter().segment(\"abc\").containing(1).index"];
+  const report = purity(kitWith("graphemes", top, acts), acts.map((code, at) => ({ argv: [String(at)] })));
+  assert.deepEqual(report.load, { acts: [], noted: ["load: new Intl.Segmenter()"], changed: [] });
+  assert.deepEqual(report.build, {
+    acts: [],
+    noted: ["build: Intl.Segmenter.prototype.segment(e\u0301x)", "build: new Intl.Segmenter(tr)", "build: Intl.Segmenter.prototype.segment(ab)", "build: new Intl.Segmenter()", "build: Intl.Segmenter.prototype.segment(abc)"],
+    changed: [],
+    outcomes: [{ taken: "2" }, { taken: "2" }, { taken: "1" }],
+  });
+});
+
+test("the purity fixture finds an Intl.Segmenter of words or sentences in a build, whose split can follow the machine's language: one made there, and the segment() of one made at load, and the options a Segmenter of graphemes gives, the machine's language among them", () => {
+  const top = `const words = new Intl.Segmenter(undefined, { granularity: "word" });
+const graphemes = new Intl.Segmenter();`;
+  const acts = [
+    ['new Intl.Segmenter(undefined, { granularity: "word" })', "new Intl.Segmenter()"],
+    ['new Intl.Segmenter(undefined, { granularity: "sentence" })', "new Intl.Segmenter()"],
+    ['words.segment("a b")', "Intl.Segmenter.prototype.segment(a b)"],
+    ["graphemes.resolvedOptions().locale", "Intl.Segmenter.prototype.resolvedOptions()"],
+  ];
+  const report = purity(kitWith("words", top, acts.map(([code]) => code)), acts.map((each, at) => ({ argv: [String(at)] })));
+  assert.deepEqual(report.load, { acts: [], noted: ["load: new Intl.Segmenter()", "load: new Intl.Segmenter()"], changed: [] });
+  assert.deepEqual(report.build, { acts: acts.map(([, act]) => `build: ${act}`), noted: [], changed: [], outcomes: acts.map(([, act]) => ({ refused: `PURE STUB ${act}` })) });
+});
+
+test("the purity fixture finds a Collator in a build, and every other object of Intl: made there, or made at load, where it is noted, and used there, a compare taken from it at load too", () => {
+  const made = [
+    ["new Intl.Collator()", '.compare("a", "b")', "Collator.prototype.compare read"],
+    ["new Intl.DateTimeFormat()", ".format(0)", "DateTimeFormat.prototype.format read"],
+    ["new Intl.NumberFormat()", ".format(1.5)", "NumberFormat.prototype.format read"],
+    ["new Intl.PluralRules()", ".select(1)", "PluralRules.prototype.select(1)"],
+    ["new Intl.ListFormat()", '.format(["a"])', "ListFormat.prototype.format()"],
+    ["new Intl.RelativeTimeFormat()", '.format(1, "day")', "RelativeTimeFormat.prototype.format(1)"],
+    ['new Intl.DisplayNames(undefined, { type: "region" })', '.of("TR")', "DisplayNames.prototype.of(TR)"],
+    ['new Intl.Locale("en")', ".language", "Locale.prototype.language read"],
+  ];
+  const top = `const made = [${made.map(([code]) => code).join(", ")}];
+const { compare } = made[0];`;
+  const named = ([code]) => `${code.replace(/\(.*/, "")}(${code.includes('("en")') ? "en" : ""})`;
+  const acts = [...made.map((each) => [each[0], named(each)]), ...made.map(([, use, act], at) => [`made[${at}]${use}`, `Intl.${act}`]), ['compare("a", "b")', "Intl.Collator.prototype.compare(a)"], ['Intl.getCanonicalLocales("en")', "Intl.getCanonicalLocales(en)"]];
+  const report = purity(kitWith("intl", top, acts.map(([code]) => code)), acts.map((each, at) => ({ argv: [String(at)] })));
+  assert.deepEqual(report.load, { acts: [], noted: made.map((each) => `load: ${named(each)}`), changed: [] });
+  assert.deepEqual(report.build, { acts: acts.map(([, act]) => `build: ${act}`), noted: [], changed: [], outcomes: acts.map(([, act]) => ({ refused: `PURE STUB ${act}` })) });
 });
 
 test("the purity fixture outlives a load that ends the process, and says so, and finds nothing in a kit with no act", () => {
