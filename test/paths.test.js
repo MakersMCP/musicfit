@@ -358,6 +358,29 @@ test("a link to a name its disk does not take is told as that for a track, itsel
   assert.deepEqual(fs.readdirSync(cwd), ["link"]);
 });
 
+test("a run started in a folder whose own path the system does not name, past 4095 bytes, is refused before any work in words that say so, and not that the folder is gone", { skip: posix }, () => {
+  const { file } = fixture("house");
+  const root = path.join(dir, "past");
+  fs.mkdirSync(root);
+  // Made and entered one folder at a time, as no path names the last one, and
+  // removed by rm, which walks down the same way.
+  const here = process.cwd();
+  try {
+    process.chdir(root);
+    for (let at = 0; at < 20; at++) {
+      fs.mkdirSync("d".repeat(250));
+      process.chdir("d".repeat(250));
+    }
+    const r = spawnSync(process.execPath, [CLI, file, "--analyze", "--out", path.join(dir, "from-past")], { encoding: "utf8", env: NOWHERE });
+    assert.equal(r.stderr, "musicfit: The folder musicfit was started in has a path longer than the system takes: run it from a folder nearer the root\n");
+    assert.equal(r.status, 1);
+    assert.ok(!fs.existsSync(path.join(dir, "from-past")));
+  } finally {
+    process.chdir(here);
+    spawnSync("rm", ["-rf", root]);
+  }
+});
+
 test("a run started in a folder that was removed is refused before any work in words that say so, whatever its paths", { skip: posix }, () => {
   const { file } = fixture("house");
   const out = path.join(dir, "from-removed");
@@ -447,17 +470,20 @@ test("a real run in an out folder of 4042 bytes, there already or not, ends well
     assert.deepEqual(fs.readdirSync(out).sort(), ["FIT.md", "cues.json", "seams.png"], kind);
     assert.deepEqual(fs.readdirSync(path.dirname(out)).filter((name) => name.startsWith(".musicfit") || name.startsWith("musicfit-kept")), [], kind);
   }
+  // A slash at its end counts for nothing.
+  const slashed = kit([file, "--analyze", "--out", `${sized(path.join(root, "new"), OUT_MOST)}/`]);
+  assert.equal(slashed.status, 0, slashed.stderr.slice(-300));
   // A folder of 4030 bytes to start in.
   const start = sized(path.join(root, "start"), 4030);
   fs.mkdirSync(start, { recursive: true });
   const near = path.join(start, "o".repeat(30));
-  const words = (named, size) => `musicfit: Cannot write to ${cut(named)}: from the folder musicfit runs in its whole path is ${size} bytes, and an out folder takes at most 4042, as musicfit makes paths up to 53 bytes longer in it: give a shorter --out, or run musicfit from a folder nearer the root\n`;
+  const words = (named, size, give = "a shorter --out") => `musicfit: Cannot write to ${cut(named)}: from the folder musicfit runs in its whole path is ${size} bytes, and an out folder takes at most 4042, as musicfit makes paths up to 53 bytes longer in it: give ${give}, or run musicfit from a folder nearer the root\n`;
   const relativeOut = kit([file, "--analyze", "--out", "o".repeat(60)], { cwd: start });
   assert.equal(relativeOut.status, 1, relativeOut.stderr);
   assert.equal(relativeOut.stderr, words("o".repeat(60), 4091));
   const named = kit([file, "--analyze"], { cwd: start });
   assert.equal(named.status, 1, named.stderr);
-  assert.equal(named.stderr, words(outDir(file, { analyze: true }), bytes(path.join(start, outDir(file, { analyze: true })))));
+  assert.equal(named.stderr, words(outDir(file, { analyze: true }), bytes(path.join(start, outDir(file, { analyze: true }))), "a folder with --out"));
   assert.deepEqual(fs.readdirSync(start), []);
   // A relative track whose whole path is longer than 4095 bytes, put there
   // by its name from its own folder, as its whole path names no file.

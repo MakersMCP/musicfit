@@ -160,6 +160,11 @@ test("each call that only one rate takes, at the edge of two rules, waits, as th
     // A span of 0.2774 to 0.2786 fps, whose edges read to the thousandth
     // fall outside it, at 0.277 and 0.279.
     [{ length: "998.64f", fade: "0.02786f" }, 0.278, { length: "998.64f", fade: "0.02779f" }],
+    // Spans that start half a thousandth past a rate, read down to it, where
+    // the start with a thousandth more is read up past the one rate in it.
+    [{ length: "14481f", hit: "3599" }, 4.023, { length: "14481f", hit: "3599.1" }],
+    [{ length: "27f", hit: "3374" }, 0.008, { length: "27f", hit: "3374.6" }],
+    [{ length: "79414.2f", fade: "2.206f" }, 22.06, { length: "79414.2f", fade: "2.2059f" }],
   ]) {
     const options = build(readObject({ ...WAITS, ...more }));
     assert.ok(options.frames, JSON.stringify(more));
@@ -266,9 +271,10 @@ test("a seeded sample of the calls the verify generated, of each of its kinds, i
     const used = process.threadCpuUsage(before);
     spent += BigInt(used.user + used.system);
     // The rates the run is held at: the ~900, and each edge of each rule's
-    // own rates, with the rates up to two thousandths to each side.
+    // own rates as read to the thousandth, with the two rates before it and
+    // the two after.
     const edges = ruleRates(timeOf).flatMap((range) => (range ? range : [])).filter((edge) => edge > 0 && Number.isFinite(edge));
-    const rates = [...new Set([...RATES, ...edges.flatMap((edge) => [-0.002, -0.001, 0, 0.001, 0.002].map((step) => Number((edge + step).toFixed(3))))])].filter((rate) => rate >= 0.001 && Number.isFinite(rate));
+    const rates = [...new Set([...RATES, ...edges.flatMap((edge) => [-2, -1, 0, 1, 2].map((step) => (Math.round(edge * 1000) + step) / 1000))])].filter((rate) => rate >= 0.001 && Number.isFinite(rate));
     const known = rates.map((rate) => atRate(waiting, rate));
     const runs = known.map((at) => refusal(at) === undefined);
     // The rules here say what check() says, rate by rate.

@@ -86,7 +86,8 @@ const lookedIn = () => ({ PATH: pathSetting() ?? defaultFolders().join(path.deli
 
 // The files the system would be asked to start, in order, for the program
 // FFMPEG_PATH names, or ffmpeg, as lib/program.js finds a program (the
-// MakersMCP kits' rule): a whole path as it is, on Windows the first that is
+// MakersMCP kits' rule): a whole path as whole() leaves it, so one with a ..
+// in it is found where the system finds it, on Windows the first that is
 // there of its names, the path where it has an extension and then the path
 // with .com and with .exe after it, on the drive of the folder musicfit runs
 // in where the path starts at the root of a drive left unnamed; and a bare
@@ -97,7 +98,8 @@ const lookedIn = () => ({ PATH: pathSetting() ?? defaultFolders().join(path.deli
 // in it that is not whole names no file of its own, and find() refuses it.
 function places(program) {
   const env = lookedIn();
-  return isBare(program) ? placesOf(program, { env }) : [programPath(program, { env }).file];
+  if (isBare(program)) return placesOf(program, { env });
+  return [process.platform === "win32" ? programPath(program, { env }).file : whole(program)];
 }
 
 // The system's words for an error, such as "permission denied", else its code.

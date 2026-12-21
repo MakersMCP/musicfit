@@ -91,8 +91,11 @@ function files(track, options) {
   if (typeof track !== "string" || !track) throw new Error("Give one track, for example: musicfit track.mp3 --length 30");
   try {
     process.cwd();
-  } catch {
-    throw new Error("The folder musicfit was started in is not there any more: run it from one that is there");
+  } catch (err) {
+    if (err.code === "ENOENT") throw new Error("The folder musicfit was started in is not there any more: run it from one that is there");
+    // The system names no folder past 4095 bytes, whole paths given or not.
+    if (["ERANGE", "ENAMETOOLONG"].includes(err.code)) throw new Error("The folder musicfit was started in has a path longer than the system takes: run it from a folder nearer the root");
+    throw err;
   }
   const inputs = [track, options.voice, options.video].filter((name) => name !== undefined && name !== null);
   for (const name of inputs) {
@@ -129,7 +132,7 @@ function files(track, options) {
   // With room for what the run makes in it.
   const dir = outDir(track, options);
   const size = Buffer.byteLength(path.resolve(dir));
-  if (size > OUT_MOST) throw new Error(`Cannot write to ${cut(dir)}: from the folder musicfit runs in its whole path is ${size} bytes, and an out folder takes at most ${OUT_MOST}, as musicfit makes paths up to ${ROOM} bytes longer in it: give a shorter --out, or run musicfit from a folder nearer the root`);
+  if (size > OUT_MOST) throw new Error(`Cannot write to ${cut(dir)}: from the folder musicfit runs in its whole path is ${size} bytes, and an out folder takes at most ${OUT_MOST}, as musicfit makes paths up to ${ROOM} bytes longer in it: give ${options.out ? "a shorter --out" : "a folder with --out"}, or run musicfit from a folder nearer the root`);
   const past = pastDisk(path.resolve(dir), ROOM);
   if (past) throw new Error(`Cannot write to ${cut(dir)}: ${past}: give another --out`);
 }

@@ -120,6 +120,8 @@ const BUILD_ACTS = [
   ["crypto.randomBytes(4)", /^build: crypto\.randomBytes\(4\)$/],
   ["crypto.randomUUID()", /^build: crypto\.randomUUID\(\)$/],
   ["globalThis.crypto.getRandomValues(new Uint8Array(4))", /^build: crypto(\.webcrypto)?\.getRandomValues\(\)$/],
+  // Named by its algorithm, an object, so with nothing after the name.
+  ['globalThis.crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt"])', /^build: crypto\.subtle\.generateKey\(/],
   ['"a".localeCompare("b")', /^build: String\.prototype\.localeCompare\(b\)$/],
   ["(1234.5).toLocaleString()", /^build: Number\.prototype\.toLocaleString\(\)$/],
   ["new Intl.DateTimeFormat()", /^build: new Intl\.DateTimeFormat\(\)$/],
@@ -195,20 +197,23 @@ test("the purity fixture ends on its own, with a clear word, where a kit leaves 
   assert.equal(report.stderr, "pure.js: the kit left a handle open (Timeout), so the fixture ends the process itself\n");
 });
 
-test("the purity fixture notes, as no act, what a load makes in memory and its reads of the clock, and keeps the clock an act in a build: at load a BlockList, an address, an Intl object and Date.now are noted and a socket is an act; in a build Date.now and an Intl object are acts, refused, and a BlockList is noted and goes on", () => {
+test("the purity fixture notes, as no act, what a load makes in memory and its reads of the clock, and keeps the clock an act in a build: at load a BlockList, an address, an Intl object, Date.now and the process's own clock are noted and a socket is an act; in a build Date.now and an Intl object are acts, refused, and a BlockList is noted and goes on", () => {
   const top = `const list = new net.BlockList();
 list.addAddress("10.0.0.1");
 net.SocketAddress.parse("127.0.0.1:80");
 new net.SocketAddress({ address: "127.0.0.1", port: 80 });
 const began = Date.now();
+process.hrtime();
+process.hrtime.bigint();
+process.uptime();
 const words = new Intl.Segmenter("en", { granularity: "word" });
 const socket = new net.Socket();`;
   const report = purity(kitWith("noted", top, ["Date.now()", "new net.BlockList()", 'new Intl.Collator("en")']), [{ argv: ["0"] }, { argv: ["1"] }, { argv: ["2"] }]);
   assert.equal(report.loadError, undefined);
   // Each of them, and what Node's own code does for them in memory, as the
   // list's addAddress asks net.SocketAddress.isSocketAddress: nothing else.
-  for (const each of ["load: new net.BlockList()", "load: net.SocketAddress.parse(127.0.0.1:80)", "load: new net.SocketAddress()", "load: Date.now()", "load: new Intl.Segmenter(en)"]) assert.ok(report.load.noted.includes(each), `${each} in ${JSON.stringify(report.load.noted)}`);
-  for (const each of report.load.noted) assert.match(each, /^load: (new net\.BlockList\(\)|(new )?net\.SocketAddress\b.*|Date\.now\(\)|new Intl\.Segmenter\(en\))$/);
+  for (const each of ["load: new net.BlockList()", "load: net.SocketAddress.parse(127.0.0.1:80)", "load: new net.SocketAddress()", "load: Date.now()", "load: process.hrtime()", "load: process.hrtime.bigint()", "load: process.uptime()", "load: new Intl.Segmenter(en)"]) assert.ok(report.load.noted.includes(each), `${each} in ${JSON.stringify(report.load.noted)}`);
+  for (const each of report.load.noted) assert.match(each, /^load: (new net\.BlockList\(\)|(new )?net\.SocketAddress\b.*|Date\.now\(\)|process\.(hrtime(\.bigint)?|uptime)\(\)|new Intl\.Segmenter\(en\))$/);
   assert.deepEqual([report.load.acts, report.load.changed], [["load: new net.Socket()"], []]);
   assert.deepEqual([report.build.acts, report.build.noted], [["build: Date.now()", "build: new Intl.Collator(en)"], ["build: new net.BlockList()"]]);
   assert.match(report.build.outcomes[0].refused, /^PURE STUB Date\.now\(\)$/);

@@ -143,9 +143,11 @@ const inFrames = (value) => word(value) !== null && /^\s*\d+(?:\.\d+)?f\s*$/i.te
 // The fewest bytes a path takes once it is made whole, from whatever folder
 // a run starts in, and the words that say so of a relative one: a whole
 // path as it is once its . and .. are read, a relative one after the root
-// at the least, the .. it starts with climbing there.
+// at the least, the .. it starts with climbing there. A slash at its end
+// counts for nothing.
 function whole(value) {
-  const plain = path.normalize(String(value));
+  let plain = path.normalize(String(value));
+  if (plain.endsWith(path.sep) && path.dirname(plain) !== plain) plain = plain.slice(0, -1);
   if (path.isAbsolute(plain)) return [Buffer.byteLength(plain), ""];
   const parts = plain.split(path.sep);
   let up = 0;
@@ -376,8 +378,11 @@ const LEAST_RATE = 0.001;
 // at one of them or below the least rate, or, for the first rule of a
 // --hit in frames, holds the half second's: so the least rate and each of
 // them read to the thousandth as atVideoRate() reads a rate, with the
-// thousandth after it, hold a rate of every such span a video can have, at
-// most 7 rates.
+// thousandth after that, hold a rate of every such span a video can have, at
+// most 7 rates. The one after is counted from the rate as read: from the
+// start itself it was read past it, 4.0225 fps as 4.022 and 4.0235 as 4.024,
+// so a --length of 14481f with a --hit of 3599 s, which 4.023 fps alone
+// takes, was refused.
 function ratesToTry(options) {
   const frames = options.frames;
   const count = (name) => (frames[name] === undefined ? NaN : parseTime(`--${name}`, frames[name], 1));
@@ -385,8 +390,8 @@ function ratesToTry(options) {
   if (frames.length === undefined) starts.push(count("hit") / (options.length - 0.5));
   const rates = new Set([LEAST_RATE]);
   for (const start of starts) {
-    for (const near of [start, start + 0.001]) {
-      const rate = Number(fpsText(near));
+    const first = Number(fpsText(start));
+    for (const rate of [first, Number(fpsText(first + 0.001))]) {
       if (rate >= LEAST_RATE && Number.isFinite(rate)) rates.add(rate);
     }
   }

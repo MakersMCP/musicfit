@@ -2050,13 +2050,15 @@ function standIn(folder) {
 
 // A folder whose X/link leads to Y/real, so that X/link/../bin is Y/bin to
 // the system, where the stand-in for ffmpeg is, and by its letters X/bin,
-// which is not there.
+// where a program of that name only fails.
 function throughLink(name) {
   const root = at(name);
   fs.mkdirSync(path.join(root, "X"), { recursive: true });
   fs.mkdirSync(path.join(root, "Y", "real"), { recursive: true });
   fs.symlinkSync(path.join("..", "Y", "real"), path.join(root, "X", "link"));
   standIn(path.join(root, "Y", "bin"));
+  fs.mkdirSync(path.join(root, "X", "bin"));
+  fs.writeFileSync(path.join(root, "X", "bin", "ffmpeg"), "#!/bin/sh\necho 'the ffmpeg of the letters' >&2\nexit 9\n", { mode: 0o755 });
   return root;
 }
 
