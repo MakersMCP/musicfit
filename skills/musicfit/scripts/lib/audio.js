@@ -81,11 +81,8 @@ function defaultFolders() {
 }
 
 // What lib/program.js reads to find ffmpeg: PATH, or where there is none the
-// system's own folders, and for Windows the two kinds of file it starts
-// without a shell, as ffmpeg is started. Node.js starts a .bat or a .cmd,
-// which PATHEXT names too, only through a shell, so an ffmpeg.cmd on PATH is
-// passed over for the ffmpeg.exe after it, as the system passes over it.
-const lookedIn = () => ({ PATH: pathSetting() ?? defaultFolders().join(path.delimiter), PATHEXT: ".COM;.EXE" });
+// system's own folders.
+const lookedIn = () => ({ PATH: pathSetting() ?? defaultFolders().join(path.delimiter) });
 
 // The files the system would be asked to start, in order, for the program
 // FFMPEG_PATH names, or ffmpeg, as lib/program.js finds a program (the

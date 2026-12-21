@@ -94,21 +94,43 @@ test("a program is looked for once a run: one put in an earlier folder of the sa
   assert.equal(findProgram("kitprog3", { env }), path.join(early, "kitprog3"));
 });
 
-test("on Windows, the folder a program starts in is never looked in, nor ., an empty entry, a relative folder or one of another drive's current folder; each absolute folder, one from the current drive's root among them, is looked in for the name and then with each extension of PATHEXT, in its order", () => {
+test("on Windows, the folder a program starts in is never looked in, nor ., an empty entry, a relative folder or one of another drive's current folder; each absolute folder, one from the current drive's root among them, is looked in for the name and then with .com and .exe after it, whatever PATHEXT holds", () => {
   const env = { Path: `.;;tools;\\rooted;C:relative;"C:\\Program Files\\FF";C:\\bin;\\\\server\\share\\bin`, PATHEXT: ".COM;.EXE;.BAT;.CMD" };
   const win = { env, platform: "win32" };
   assert.deepEqual(folders(win), ["\\rooted", "C:\\Program Files\\FF", "C:\\bin", "\\\\server\\share\\bin"]);
-  assert.deepEqual(namesOf("ffmpeg", win), ["ffmpeg.com", "ffmpeg.exe", "ffmpeg.bat", "ffmpeg.cmd"]);
-  assert.deepEqual(namesOf("npx.cmd", win), ["npx.cmd", "npx.cmd.com", "npx.cmd.exe", "npx.cmd.bat", "npx.cmd.cmd"]);
-  assert.deepEqual(placesOf("ffmpeg", { env: { PATH: ".;C:\\bin", PATHEXT: ".EXE;.CMD" }, platform: "win32" }), ["C:\\bin\\ffmpeg.exe", "C:\\bin\\ffmpeg.cmd"]);
-  // PATHEXT's name takes any case, as Windows's names do, and so does PATH's.
-  assert.deepEqual(placesOf("x", { env: { path: "C:\\b", pathext: ".Exe" }, platform: "win32" }), ["C:\\b\\x.exe"]);
+  assert.deepEqual(namesOf("ffmpeg", win), ["ffmpeg.com", "ffmpeg.exe"]);
+  assert.deepEqual(namesOf("npx.cmd", win), ["npx.cmd", "npx.cmd.com", "npx.cmd.exe"]);
+  assert.deepEqual(placesOf("ffmpeg", { env: { PATH: ".;C:\\bin", PATHEXT: ".CMD" }, platform: "win32" }), ["C:\\bin\\ffmpeg.com", "C:\\bin\\ffmpeg.exe"]);
+  // PATH's name takes any case, as Windows's names do.
+  assert.deepEqual(placesOf("x", { env: { path: "C:\\b" }, platform: "win32" }), ["C:\\b\\x.com", "C:\\b\\x.exe"]);
   // Where PATH holds no absolute folder, no place is looked in at all.
   assert.deepEqual(placesOf("ffmpeg", { env: { Path: ".;;bin" }, platform: "win32" }), []);
   assert.equal(findProgram("ffmpeg", { env: { Path: ".;;bin" }, platform: "win32" }), null);
   // Elsewhere, : divides PATH, and \ is a letter of a name.
   assert.deepEqual(folders({ env: { PATH: ".::bin:/usr/bin:/x\\y" }, platform: "linux" }), ["/usr/bin", "/x\\y"]);
   assert.deepEqual(namesOf("ffmpeg", { env, platform: "darwin" }), ["ffmpeg"]);
+  // A folder whose name ends in one was joined with no /, so nothing in it
+  // was found.
+  assert.deepEqual(placesOf("ffmpeg", { env: { PATH: "/x\\:/y/" }, platform: "linux" }), ["/x\\/ffmpeg", "/y/ffmpeg"]);
+});
+
+// Node.js starts a .bat or a .cmd only through a shell, and a kit starts no
+// program through one. With each extension of PATHEXT looked for, as 89889a6
+// did, an ffmpeg.cmd in a folder of PATH before ffmpeg.exe's was the one
+// found, and did not start, where the system, asked for ffmpeg, passes over
+// it.
+test("on Windows a .cmd or a .bat of a program's name is passed over for the .exe after it, and is found where it is asked for by its whole name", () => {
+  forgetPrograms();
+  const dir = tmp();
+  const [early, late] = ["early", "late"].map((name) => path.join(dir, name));
+  for (const each of [early, late]) fs.mkdirSync(each);
+  for (const file of [path.join(early, "kitprog6.cmd"), path.join(early, "kitprog6.bat"), path.join(late, "kitprog6.exe")]) fs.writeFileSync(file, "");
+  const win = { env: { Path: `"${early}";"${late}"`, PATHEXT: ".COM;.EXE;.BAT;.CMD" }, platform: "win32" };
+  assert.equal(findProgram("kitprog6", win), path.join(late, "kitprog6.exe"));
+  assert.deepEqual(programPath("kitprog6", win), { file: path.join(late, "kitprog6.exe") });
+  assert.equal(findProgram("kitprog6.cmd", win), path.join(early, "kitprog6.cmd"));
+  // Nor does a whole path with no extension stand for one.
+  assert.deepEqual(programPath(path.join(early, "kitprog6"), win), { file: path.join(early, "kitprog6") });
 });
 
 // libuv reads a folder or a path from the root of a drive left unnamed, as
@@ -118,9 +140,10 @@ test("on Windows, the folder a program starts in is never looked in, nor ., an e
 test("on Windows a folder or a setting from the root of a drive left unnamed is made whole on the drive of the folder the kit runs in, or on its share, before it is looked in or returned", () => {
   const env = { Path: `\\tools;C:\\bin;"\\quoted";\\\\srv\\share\\bin;/forward`, PATHEXT: ".EXE" };
   const at = (cwd) => ({ env, platform: "win32", cwd });
+  const each = (...dirs) => dirs.flatMap((dir) => [`${dir}\\ffmpeg.com`, `${dir}\\ffmpeg.exe`]);
   assert.deepEqual(folders(at("D:\\work\\film")), ["D:\\tools", "C:\\bin", "D:\\quoted", "\\\\srv\\share\\bin", "D:\\forward"]);
   assert.deepEqual(folders(at("\\\\host\\films\\a")), ["\\\\host\\films\\tools", "C:\\bin", "\\\\host\\films\\quoted", "\\\\srv\\share\\bin", "\\\\host\\films\\forward"]);
-  assert.deepEqual(placesOf("ffmpeg", at("E:\\x")), ["E:\\tools\\ffmpeg.exe", "C:\\bin\\ffmpeg.exe", "E:\\quoted\\ffmpeg.exe", "\\\\srv\\share\\bin\\ffmpeg.exe", "E:\\forward\\ffmpeg.exe"]);
+  assert.deepEqual(placesOf("ffmpeg", at("E:\\x")), each("E:\\tools", "C:\\bin", "E:\\quoted", "\\\\srv\\share\\bin", "E:\\forward"));
   assert.deepEqual(programPath("\\tools\\ffmpeg.exe", at("D:\\work")), { file: "D:\\tools\\ffmpeg.exe" });
   assert.deepEqual(programPath("/tools/ffmpeg", at("D:\\work")), { file: "D:\\tools\\ffmpeg" });
   // A path with its drive, and a share's, are whole as they are.
@@ -192,6 +215,11 @@ test("a setting that names a program is taken as a whole path, a bare name in it
   assert.deepEqual(programPath(own, { env }), { file: own });
   assert.deepEqual(programPath("kitprog4", { env }), { file: own });
   assert.deepEqual(programPath("kitprog5", { env }), { missing: true });
+  // A slash at the end, as a folder's path is often written, is passed over,
+  // as the kits did before they looked programs up here: 89889a6 gave the
+  // path with it, which names no file. Nothing else is taken off a path.
+  for (const end of ["/", "/.", "//", "/.//./"]) assert.deepEqual(programPath(`${own}${end}`, { env }), { file: own }, end);
+  assert.deepEqual([programPath("/", { env }), programPath("/.", { env }), programPath("/a/link/../b.", { env }), programPath(`/a${"/".repeat(100_000)}b`, { env }).file.length], [{ file: "/" }, { file: "/" }, { file: "/a/link/../b." }, 100_003]);
   for (const relative of ["bin/kitprog4", "./kitprog4", "../bin/kitprog4", "kit/"]) assert.deepEqual(programPath(relative, { env }), { relative: true }, relative);
   // On Windows a \ or a drive makes a path, and a whole one is the first of
   // its names that is there.
@@ -199,6 +227,7 @@ test("a setting that names a program is taken as a whole path, a bare name in it
   for (const relative of ["bin\\ffmpeg", "bin/ffmpeg", ".\\ffmpeg", "C:ffmpeg"]) assert.deepEqual(programPath(relative, win), { relative: true }, relative);
   assert.deepEqual(programPath("C:\\tools\\ffmpeg", win), { file: "C:\\tools\\ffmpeg" });
   assert.deepEqual(programPath("\\tools\\ffmpeg", win), { file: "\\tools\\ffmpeg" });
+  assert.deepEqual([programPath("C:\\tools\\ffmpeg.exe\\", win), programPath("C:\\tools\\ffmpeg.exe/.", win), programPath("C:\\", win)], [{ file: "C:\\tools\\ffmpeg.exe" }, { file: "C:\\tools\\ffmpeg.exe" }, { file: "C:\\" }]);
   assert.deepEqual(programPath("\\\\server\\share\\ffmpeg.exe", win), { file: "\\\\server\\share\\ffmpeg.exe" });
   assert.deepEqual([isBare("ffmpeg", "win32"), isBare("ffmpeg.exe", "win32"), isBare("a\\b", "win32"), isBare("a\\b", "linux"), isBare("a/b", "linux")], [true, true, false, true, false]);
 });

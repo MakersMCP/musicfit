@@ -17,14 +17,18 @@
 //    path found (findProgram keeps what it found for each name and PATH; a
 //    name found nowhere is looked for again).
 // 3. On Windows each folder is looked in for the name as it is, where it has
-//    an extension, and then for the name with each extension of PATHEXT, in
-//    its order, as cmd.exe looks: from absolute folders only, never from the
-//    folder the program starts in.
+//    an extension, and then for the name with .com and with .exe after it,
+//    as libuv looks: from absolute folders only, never from the folder the
+//    program starts in. Those are the files Node.js starts without a shell,
+//    as a kit starts every program. A .bat or a .cmd, which PATHEXT names
+//    too, takes a shell, so an ffmpeg.cmd is passed over for the ffmpeg.exe
+//    after it; a kit that is to read one, as npx.cmd for the script it
+//    starts, asks for it by its whole name.
 // 4. A setting that names the program, as an override of the kit's, is taken
-//    as a whole path; one with no folder in it, a bare name, is looked up as
-//    above; and a path with a folder in it that is not whole is refused, as
-//    it would be read from whatever folder the program starts in
-//    (programPath).
+//    as a whole path, a slash at its end passed over; one with no folder in
+//    it, a bare name, is looked up as above; and a path with a folder in it
+//    that is not whole is refused, as it would be read from whatever folder
+//    the program starts in (programPath).
 // 5. What is said of a program not found, or of a setting refused, is the
 //    kit's own: this file says only what it found.
 // 6. The PATH a kit hands a program it starts holds PATH's absolute folders
@@ -127,34 +131,28 @@ function wholePath(env = process.env, { first = [], platform = process.platform,
   return { ...out, [key]: text };
 }
 
-// The extensions of PATHEXT, in its order, in lower case.
-function extensions(env) {
-  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATHEXT");
-  return String((key && env[key]) || ".COM;.EXE;.BAT;.CMD")
-    .split(";")
-    .map((ext) => ext.trim().toLowerCase())
-    .filter((ext) => /^\.[^.\\/:*?"<>|\s]+$/.test(ext));
-}
-
 // The names a program's name stands for: on Windows the name as it is,
-// where it has an extension, and then the name with each of PATHEXT's;
+// where it has an extension, and then the name with .com and with .exe
+// after it, as libuv looks for what it starts, whatever PATHEXT holds;
 // elsewhere the name alone.
-function namesOf(name, { env = process.env, platform = process.platform } = {}) {
+function namesOf(name, { platform = process.platform } = {}) {
   if (platform !== "win32") return [name];
-  return [...(path.win32.extname(name) ? [name] : []), ...extensions(env).map((ext) => `${name}${ext}`)];
+  return [...(path.win32.extname(name) ? [name] : []), `${name}.com`, `${name}.exe`];
 }
 
 // A name in a folder, joined by the folder's own separator: \ on Windows,
-// but where the folder is written with / alone, and / elsewhere.
+// but where the folder is written with / alone, and / elsewhere, where a \
+// is a letter of the folder's name, its last one too.
 function inFolder(dir, name, platform) {
-  const sep = platform === "win32" && (dir.includes("\\") || !dir.includes("/")) ? "\\" : "/";
-  return /[\\/]$/.test(dir) ? `${dir}${name}` : `${dir}${sep}${name}`;
+  const windows = platform === "win32";
+  const sep = windows && (dir.includes("\\") || !dir.includes("/")) ? "\\" : "/";
+  return (windows ? /[\\/]$/ : /\/$/).test(dir) ? `${dir}${name}` : `${dir}${sep}${name}`;
 }
 
 // Each place a bare name is looked for, in order: every name of it
 // (namesOf) in every folder (folders).
 function placesOf(name, { env = process.env, platform = process.platform, cwd = null } = {}) {
-  return folders({ env, platform, cwd }).flatMap((dir) => namesOf(name, { env, platform }).map((each) => inFolder(dir, each, platform)));
+  return folders({ env, platform, cwd }).flatMap((dir) => namesOf(name, { platform }).map((each) => inFolder(dir, each, platform)));
 }
 
 // Whether the system would start `file`: a file that is there, not a
@@ -191,7 +189,7 @@ function findProgram(name, { env = process.env, platform = process.platform, acc
   const key = accept || DEFAULT;
   if (!found.has(key)) found.set(key, new Map());
   const kept = found.get(key);
-  const at = [name, platform, folders({ env, platform, cwd }).join("\0"), platform === "win32" ? extensions(env).join(";") : ""].join("\0");
+  const at = [name, platform, ...folders({ env, platform, cwd })].join("\0");
   if (kept.has(at)) return kept.get(at);
   const file = placesOf(name, { env, platform, cwd }).find(test) || null;
   if (file) kept.set(at, file);
@@ -204,15 +202,29 @@ function forgetPrograms() {
   found = new WeakMap();
 }
 
+// A whole path with the separators at its end taken off, each . after one
+// among them, as path.resolve leaves it and as the kits read a setting before
+// they looked programs up here: /usr/bin/ffmpeg/ names the file, where the
+// system looks for a folder of that name. The root stays, and nothing else is
+// changed: a .. after a link is the system's to follow.
+function withoutEnd(text, platform) {
+  const sep = (at) => text[at] === "/" || (platform === "win32" && text[at] === "\\");
+  const root = pathOf(platform).parse(text).root.length;
+  let end = text.length;
+  while (end > root && (sep(end - 1) || (text[end - 1] === "." && sep(end - 2)))) end -= 1;
+  return text.slice(0, end);
+}
+
 // The program a setting names, or the program's own bare name where none is
 // set (`value`): { file }, its whole path, the setting's own when it is a
-// whole path, else the one its bare name finds; { relative: true } for a
-// path with a folder in it that is not whole, which is refused, as it would
-// be read from whatever folder the program starts in; { missing: true } for
-// a bare name found in no folder of PATH. On Windows a whole path from the
-// root of a drive left unnamed is made whole on the drive of the folder the
-// kit runs in (onDrive), and is then the first of its names that is there
-// (namesOf), as the system starts it, else the path as it is.
+// whole path (withoutEnd), else the one its bare name finds; { relative:
+// true } for a path with a folder in it that is not whole, which is refused,
+// as it would be read from whatever folder the program starts in;
+// { missing: true } for a bare name found in no folder of PATH. On Windows a
+// whole path from the root of a drive left unnamed is made whole on the
+// drive of the folder the kit runs in (onDrive), and is then the first of
+// its names that is there (namesOf), as the system starts it, else the path
+// as it is.
 function programPath(value, { env = process.env, platform = process.platform, accept = null, cwd = null } = {}) {
   const text = String(value);
   if (isBare(text, platform)) {
@@ -221,9 +233,10 @@ function programPath(value, { env = process.env, platform = process.platform, ac
   }
   const p = pathOf(platform);
   if (!p.isAbsolute(text)) return { relative: true };
-  if (platform !== "win32") return { file: text };
-  const whole = onDrive(text, platform, cwd);
-  return { file: namesOf(whole, { env, platform }).find((each) => fs.existsSync(each)) || whole };
+  const given = withoutEnd(text, platform);
+  if (platform !== "win32") return { file: given };
+  const whole = onDrive(given, platform, cwd);
+  return { file: namesOf(whole, { platform }).find((each) => fs.existsSync(each)) || whole };
 }
 
 module.exports = { findProgram, programPath, placesOf, folders, wholePath, namesOf, runnable, isBare, forgetPrograms };
