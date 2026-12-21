@@ -308,7 +308,7 @@ test("an ffmpeg that cannot be started or does not answer as ffmpeg when asked i
     given(at("nothing", "ffmpeg"), "where there is none"),
     given(at("does not exist"), "is a folder"),
     given(at("Invalid data found", "ffmpeg"), "where there is none"),
-    [{ PATH, FFMPEG_PATH: "ffmpeg-not-there" }, `musicfit needs ffmpeg, and FFMPEG_PATH names ffmpeg-not-there, which is not on PATH. ${POINT}`],
+    [{ PATH, FFMPEG_PATH: "ffmpeg-not-there" }, `musicfit needs ffmpeg, and FFMPEG_PATH names ffmpeg-not-there, which is in no folder your PATH gives as a whole path. ${POINT}`],
   ];
   if (posix) {
     fs.mkdirSync(at("empty"), { recursive: true });
@@ -1051,7 +1051,7 @@ test("--json is read as the options are read: a -- that is an option's value end
   assert.equal(after.stdout, "");
 });
 
-test("a track, a voice or a video refused before any work is named cut after 100 characters, and what the system said of it in words, a loop of links among them, and one that holds a name no disk takes is refused before that, in build's words, the name cut the same way", { skip: process.platform === "win32" ? "it makes a loop of links" : false }, () => {
+test("a track, a voice or a video refused before any work is named cut after 100 characters, and what the system said of it in words, a loop of links among them, and one that holds a name past 255 characters is refused before that, in build's words, the name cut the same way", { skip: process.platform === "win32" ? "it makes a loop of links" : false }, () => {
   const { cut } = require("../skills/musicfit/scripts/lib/params");
   const deep = path.join(dir, "a".repeat(60), "b".repeat(60), "missing.wav");
   const loop = path.join(dir, "loop-track.wav");

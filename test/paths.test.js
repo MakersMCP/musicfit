@@ -3,8 +3,8 @@
 // The path rule of the MakersMCP kits: a path musicfit takes is held so that
 // the longest path it then makes in it or beside it stays within 4095 bytes,
 // Linux's bound less the NUL at its end; a name given is held to 255
-// characters of UTF-16, more than which no disk takes, and then to what its
-// own disk takes, which is asked. A value past a bound by itself is refused
+// characters of UTF-16, the most NTFS takes, and then to what its own disk
+// takes, which is asked. A value past a bound by itself is refused
 // as the parameters are taken, a --params-once file left as it was, and one
 // that the folder a run starts in makes too long, or that its disk does not
 // take, before any work, each in musicfit's own words. Nothing reaches the
@@ -157,7 +157,7 @@ test("an out folder's whole path is held to 4042 bytes, as musicfit makes paths 
   assert.deepEqual(fs.readFileSync(job), before);
 });
 
-test("a name in a path is held in build to 255 characters, as UTF-16 counts them, more than which no disk takes: in --out, the track, --voice and --video one of 255 is taken, of 255 to 765 bytes, and one of 256 refused, through the flags and the parameters, and a --params-once run so refused leaves its file as it was", () => {
+test("a name in a path is held in build to 255 characters, as UTF-16 counts them: in --out, the track, --voice and --video one of 255 is taken, of 255 to 765 bytes, and one of 256 refused, through the flags and the parameters, and a --params-once run so refused leaves its file as it was", () => {
   const emoji = "\u{1F3B5}";
   for (const [letter, size] of [["a", 255], ["é", 510], ["日", 765], [emoji, 509]]) {
     const fill = letter.repeat(Math.floor(NAME_MOST / letter.length));
@@ -196,8 +196,8 @@ test("the check of names passes over a web address given as the track, --voice o
   assert.equal(judged({ track, length: "12", out: address }), `--out holds a name of ${part.length} characters, longer than the 255 a disk takes in one name: ${cut(part)}`);
 });
 
-// Names of 256 to 400 bytes and under 255 characters, which ext4 and APFS do
-// not take and NTFS does.
+// Names of 256 to 400 bytes and under 255 characters, which ext4 does not
+// take and NTFS does.
 const BETWEEN = ["é".repeat(128), "日".repeat(99), "é".repeat(200), "\u{1F3B5}".repeat(100)];
 
 test("a name within 255 characters that its disk does not take is told by the disk before any work, in musicfit's words, for the track, --voice, --video and --out, itself or below a folder not made yet, before ffmpeg is looked for and before the video is read for the rate of times in frames, and leaves no folder, the words saying the --params-once file was removed", { skip: takes(BETWEEN[0]) && "the disk of the temp folder takes a name of 256 bytes" }, () => {

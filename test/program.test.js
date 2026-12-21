@@ -108,6 +108,10 @@ test("on Windows, the folder a program starts in is never looked in, nor ., an e
   assert.equal(findProgram("ffmpeg", { env: { Path: ".;;bin" }, platform: "win32" }), null);
   // Elsewhere, : divides PATH, and \ is a letter of a name.
   assert.deepEqual(folders({ env: { PATH: ".::bin:/usr/bin:/x\\y" }, platform: "linux" }), ["/usr/bin", "/x\\y"]);
+  // With no PATH at all, off Windows, the system looks in folders of its
+  // own, where a program started by its bare name was found, and 89889a6
+  // looked in none; an empty PATH gives none.
+  assert.deepEqual([folders({ env: {}, platform: "linux" }), folders({ env: {}, platform: "darwin" }), folders({ env: { PATH: "" }, platform: "linux" }), folders({ env: {}, platform: "win32" })], [["/usr/bin", "/bin"], ["/usr/bin", "/bin"], [], []]);
   assert.deepEqual(namesOf("ffmpeg", { env, platform: "darwin" }), ["ffmpeg"]);
   // A folder whose name ends in one was joined with no /, so nothing in it
   // was found.
@@ -215,11 +219,13 @@ test("a setting that names a program is taken as a whole path, a bare name in it
   assert.deepEqual(programPath(own, { env }), { file: own });
   assert.deepEqual(programPath("kitprog4", { env }), { file: own });
   assert.deepEqual(programPath("kitprog5", { env }), { missing: true });
-  // A slash at the end, as a folder's path is often written, is passed over,
-  // as the kits did before they looked programs up here: 89889a6 gave the
-  // path with it, which names no file. Nothing else is taken off a path.
-  for (const end of ["/", "/.", "//", "/.//./"]) assert.deepEqual(programPath(`${own}${end}`, { env }), { file: own }, end);
-  assert.deepEqual([programPath("/", { env }), programPath("/.", { env }), programPath("/a/link/../b.", { env }), programPath(`/a${"/".repeat(100_000)}b`, { env }).file.length], [{ file: "/" }, { file: "/" }, { file: "/a/link/../b." }, 100_003]);
+  // A whole path is read as path.resolve leaves it, as the kits read it
+  // before they looked programs up here: 89889a6 gave each of these as it
+  // is, and one that ends in a slash, or goes through a folder that is not
+  // there, names no file.
+  const parted = own.replace(/\/([^/]+)$/, "/./$1");
+  for (const given of [`${own}/`, `${own}/.`, `${own}//`, own.replace("/", "//"), parted, `/none/..${own}`, own.replace(/\/([^/]+)$/, "/none/../$1")]) assert.deepEqual(programPath(given, { env }), { file: own }, given);
+  assert.deepEqual([programPath("/", { env }), programPath("/.", { env }), programPath("/a..b/c.", { env })], [{ file: "/" }, { file: "/" }, { file: "/a..b/c." }]);
   for (const relative of ["bin/kitprog4", "./kitprog4", "../bin/kitprog4", "kit/"]) assert.deepEqual(programPath(relative, { env }), { relative: true }, relative);
   // On Windows a \ or a drive makes a path, and a whole one is the first of
   // its names that is there.
@@ -227,7 +233,8 @@ test("a setting that names a program is taken as a whole path, a bare name in it
   for (const relative of ["bin\\ffmpeg", "bin/ffmpeg", ".\\ffmpeg", "C:ffmpeg"]) assert.deepEqual(programPath(relative, win), { relative: true }, relative);
   assert.deepEqual(programPath("C:\\tools\\ffmpeg", win), { file: "C:\\tools\\ffmpeg" });
   assert.deepEqual(programPath("\\tools\\ffmpeg", win), { file: "\\tools\\ffmpeg" });
-  assert.deepEqual([programPath("C:\\tools\\ffmpeg.exe\\", win), programPath("C:\\tools\\ffmpeg.exe/.", win), programPath("C:\\", win)], [{ file: "C:\\tools\\ffmpeg.exe" }, { file: "C:\\tools\\ffmpeg.exe" }, { file: "C:\\" }]);
+  assert.deepEqual(["C:\\tools\\ffmpeg.exe\\", "C:\\tools/.//ffmpeg.exe/", "C:\\none\\..\\tools\\ffmpeg.exe"].map((given) => programPath(given, win)), Array(3).fill({ file: "C:\\tools\\ffmpeg.exe" }));
+  assert.deepEqual([programPath("C:/tools//ffmpeg.exe/.", win), programPath("C:\\", win)], [{ file: "C:/tools/ffmpeg.exe" }, { file: "C:\\" }]);
   assert.deepEqual(programPath("\\\\server\\share\\ffmpeg.exe", win), { file: "\\\\server\\share\\ffmpeg.exe" });
   assert.deepEqual([isBare("ffmpeg", "win32"), isBare("ffmpeg.exe", "win32"), isBare("a\\b", "win32"), isBare("a\\b", "linux"), isBare("a/b", "linux")], [true, true, false, true, false]);
 });

@@ -857,11 +857,11 @@ const KEPT = "musicfit-kept.txt";
 // No file's path is longer, in bytes: Linux's bound of 4096 counts the NUL
 // at its end.
 const PATH_MOST = 4095;
-// No disk takes a longer name of a file or a folder. NTFS counts it in
-// characters of UTF-16, on Linux too, and ext4 and APFS in bytes, of which a
-// name has as many as characters at the least. So a name given is held to it
-// in characters, and asked of its own disk after that (pastDisk()), and a
-// name musicfit makes is held to it in bytes, which all of them take.
+// The longest name of a file or a folder. NTFS counts it in characters of
+// UTF-16, on Linux too, and ext4 in bytes, of which a name has as many as
+// characters at the least. So a name given is held to it in characters, and
+// asked of its own disk after that (pastDisk()), and a name musicfit makes is
+// held to it in bytes, which both take.
 const NAME_MOST = 255;
 // The most a run makes below its out folder's own path, in bytes: its hidden
 // folder, of a pid of up to 7 digits, Linux's most, with the longest path it

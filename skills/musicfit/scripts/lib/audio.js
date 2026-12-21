@@ -338,7 +338,7 @@ async function find(limit) {
   }
   if (passed) throw unusable(needs(passed.file, passed.words));
   if (!isBare(program)) throw unusable(needs(places(program)[0], none ? none.words : "where there is none"));
-  if (process.env.FFMPEG_PATH) throw unusable(`musicfit needs ffmpeg, and FFMPEG_PATH names ${program}, which is not on PATH. Set FFMPEG_PATH to an ffmpeg, or unset it and install one (${INSTALL}).`);
+  if (process.env.FFMPEG_PATH) throw unusable(`musicfit needs ffmpeg, and FFMPEG_PATH names ${program}, which is in no folder your PATH gives as a whole path. Set FFMPEG_PATH to an ffmpeg, or unset it and install one (${INSTALL}).`);
   throw unusable(`musicfit needs ffmpeg. Install it (${INSTALL}) or set FFMPEG_PATH to it.`);
 }
 

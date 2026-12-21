@@ -25,7 +25,7 @@
 //    after it; a kit that is to read one, as npx.cmd for the script it
 //    starts, asks for it by its whole name.
 // 4. A setting that names the program, as an override of the kit's, is taken
-//    as a whole path, a slash at its end passed over; one with no folder in
+//    as a whole path, read as path.resolve leaves it; one with no folder in
 //    it, a bare name, is looked up as above; and a path with a folder in it
 //    that is not whole is refused, as it would be read from whatever folder
 //    the program starts in (programPath).
@@ -44,9 +44,15 @@ const path = require("path");
 // The path functions of `platform`'s system.
 const pathOf = (platform) => (platform === "win32" ? path.win32 : path.posix);
 
-// PATH as the system holds it: on Windows its name takes any case.
+// The folders the system looks in where PATH is not set at all, off Windows.
+const OWN_FOLDERS = ["/usr/bin", "/bin"];
+
+// PATH as the system holds it: on Windows its name takes any case. Where it
+// is not set at all, off Windows, it is the system's own folders, where a
+// program started by its bare name was found before it was looked up here;
+// one set to nothing gives no folder.
 function pathText(env, platform) {
-  if (platform !== "win32") return String(env.PATH ?? "");
+  if (platform !== "win32") return String(env.PATH ?? OWN_FOLDERS.join(":"));
   const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH");
   return String((key && env[key]) ?? "");
 }
@@ -121,7 +127,7 @@ function folders({ env = process.env, platform = process.platform, cwd = null } 
 // ; in it stands in double quotes.
 function wholePath(env = process.env, { first = [], platform = process.platform, cwd = null } = {}) {
   const kept = folders({ env, platform, cwd });
-  const all = [...first, ...(kept.length || platform === "win32" ? kept : ["/usr/bin", "/bin"])];
+  const all = [...first, ...(kept.length || platform === "win32" ? kept : OWN_FOLDERS)];
   const delimiter = delimiterOf(platform);
   const text = all.map((dir) => (delimiter === ";" && dir.includes(";") ? `"${dir}"` : dir)).join(delimiter);
   if (platform !== "win32") return { ...env, PATH: text };
@@ -202,29 +208,20 @@ function forgetPrograms() {
   found = new WeakMap();
 }
 
-// A whole path with the separators at its end taken off, each . after one
-// among them, as path.resolve leaves it and as the kits read a setting before
-// they looked programs up here: /usr/bin/ffmpeg/ names the file, where the
-// system looks for a folder of that name. The root stays, and nothing else is
-// changed: a .. after a link is the system's to follow.
-function withoutEnd(text, platform) {
-  const sep = (at) => text[at] === "/" || (platform === "win32" && text[at] === "\\");
-  const root = pathOf(platform).parse(text).root.length;
-  let end = text.length;
-  while (end > root && (sep(end - 1) || (text[end - 1] === "." && sep(end - 2)))) end -= 1;
-  return text.slice(0, end);
-}
-
 // The program a setting names, or the program's own bare name where none is
 // set (`value`): { file }, its whole path, the setting's own when it is a
-// whole path (withoutEnd), else the one its bare name finds; { relative:
-// true } for a path with a folder in it that is not whole, which is refused,
-// as it would be read from whatever folder the program starts in;
-// { missing: true } for a bare name found in no folder of PATH. On Windows a
-// whole path from the root of a drive left unnamed is made whole on the
-// drive of the folder the kit runs in (onDrive), and is then the first of
-// its names that is there (namesOf), as the system starts it, else the path
-// as it is.
+// whole path, else the one its bare name finds; { relative: true } for a
+// path with a folder in it that is not whole, which is refused, as it would
+// be read from whatever folder the program starts in; { missing: true } for
+// a bare name found in no folder of PATH. The setting's own path is given as
+// path.resolve leaves it, as the kits gave it before they looked programs up
+// here: /usr/bin/ffmpeg/, /usr//bin/ffmpeg and /opt/none/../../usr/bin/ffmpeg
+// each name the file /usr/bin/ffmpeg, where the system finds none for the
+// first and the last, and one of its folder's other programs is found beside
+// it. On Windows it keeps the separators it is written with, a whole path
+// from the root of a drive left unnamed is made whole on the drive of the
+// folder the kit runs in (onDrive), and it is then the first of its names
+// that is there (namesOf), as the system starts it, else the path as it is.
 function programPath(value, { env = process.env, platform = process.platform, accept = null, cwd = null } = {}) {
   const text = String(value);
   if (isBare(text, platform)) {
@@ -233,9 +230,10 @@ function programPath(value, { env = process.env, platform = process.platform, ac
   }
   const p = pathOf(platform);
   if (!p.isAbsolute(text)) return { relative: true };
-  const given = withoutEnd(text, platform);
-  if (platform !== "win32") return { file: given };
-  const whole = onDrive(given, platform, cwd);
+  const given = onDrive(text, platform, cwd);
+  const plain = p.resolve(given);
+  if (platform !== "win32") return { file: plain };
+  const whole = given.includes("\\") ? plain : plain.replaceAll("\\", "/");
   return { file: namesOf(whole, { platform }).find((each) => fs.existsSync(each)) || whole };
 }
 

@@ -153,8 +153,8 @@ function whole(value) {
   return [1 + Buffer.byteLength(parts.slice(up).join(path.sep)), " at the least from any folder"];
 }
 
-// A name of a file or a folder in a path that no disk takes, past NAME_MOST
-// characters, or undefined.
+// A name of a file or a folder in a path past NAME_MOST characters, more
+// than NTFS or ext4 takes, or undefined.
 const longName = (value) =>
   String(value)
     .split(process.platform === "win32" ? /[\\/]/ : "/")
@@ -252,7 +252,7 @@ function build(r) {
   // whole path from any folder a run starts in, names no file (whole()), and
   // an out folder past OUT_MOST leaves no room for what musicfit makes in it.
   // Only the parameters carry values this long, and one past PATH_MOST is not
-  // read for its folders. A name past NAME_MOST characters is on no disk;
+  // read for its folders. A name past NAME_MOST characters is refused;
   // one its own disk does not take is told once the parameters are taken,
   // before any work (files() in lib/fit.js), as is an address, a part of
   // which can be longer than any name.
