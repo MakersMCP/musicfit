@@ -15,6 +15,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
+    # Twice the longest run of late, 26 minutes: GitHub's own limit would let
+    # one that hangs go on for six hours.
+    timeout-minutes: 60
 
     permissions:
       contents: read
@@ -28,7 +31,9 @@ jobs:
         with:
           node-version: '22'
 
+      # It takes half a minute, and apt-get has hung for 26 minutes.
       - name: Install ffmpeg
+        timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg && ffmpeg -version | head -1
 
       - name: Test
@@ -37,6 +42,8 @@ jobs:
   publish:
     needs: test
     runs-on: ubuntu-latest
+    # It takes 20 seconds.
+    timeout-minutes: 15
 
     permissions:
       contents: read

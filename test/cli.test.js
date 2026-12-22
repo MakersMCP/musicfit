@@ -30,6 +30,20 @@ test("the skill folder carries its own version, the same as the package's and ev
   assert.equal(version, require("../gemini-extension.json").version);
 });
 
+test("a job of test.yml or publish.yml that hangs ends after a time of its own, and so does a step that runs apt-get, where GitHub lets one go on for six hours; a push to a branch runs the tests, and a release's tag has publish.yml alone run them", () => {
+  const flow = (name) => fs.readFileSync(path.join(__dirname, "..", ".github", "workflows", name), "utf8");
+  const limits = {};
+  for (const name of ["test.yml", "publish.yml"]) {
+    for (const job of flow(name).split("\njobs:\n")[1].split(/^ {2}(?=[\w-]+:$)/m).slice(1)) {
+      const limit = /^ {4}timeout-minutes: (\d+)$/m.exec(job);
+      limits[`${name} ${/^[\w-]+/.exec(job)[0]}`] = limit && Number(limit[1]);
+      for (const step of job.split(/^ {6}- /m).filter((s) => s.includes("apt-get install"))) assert.match(step, /^ {8}timeout-minutes: 10$/m, `${name}: ${step}`);
+    }
+  }
+  assert.deepEqual(limits, { "test.yml test": 60, "publish.yml test": 60, "publish.yml publish": 15 });
+  assert.match(flow("test.yml"), /^on:\n {2}push:\n {4}branches: \["\*\*"\]\n {2}pull_request:\n\njobs:$/m);
+});
+
 test("Claude Code's plugin manifest and Gemini CLI's extension manifest name the plugin as the package and the marketplace entry do, with no component of their own, and publish.yml holds each manifest's version to the release's tag", () => {
   const read = (file) => JSON.parse(fs.readFileSync(path.join(__dirname, "..", file), "utf8"));
   const pkg = require("../package.json");
