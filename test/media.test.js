@@ -10,7 +10,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
-const { decode } = require("../skills/musicfit/scripts/lib/audio");
+const audio = require("../skills/musicfit/scripts/lib/audio");
+const { forgetGiven } = require("../skills/musicfit/scripts/lib/given");
+// Each read as a run of its own, which holds to a file as it first read it: the
+// tests here write one name again and again.
+const decode = (...given) => (forgetGiven(), audio.decode(...given));
 const { tell, TABLE, READS } = require("../skills/musicfit/scripts/lib/media");
 const { fixture, dir } = require("./helpers");
 
