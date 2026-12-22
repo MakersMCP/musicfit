@@ -471,33 +471,35 @@ function sureOfName(held) {
   if (wayIn(held) === held.at) sure(held);
 }
 
-// Takes the right to write in the hidden folder a run just made from all
-// others, by the folder itself. A umask of 002 or a default ACL gives it to
-// them where several users save in one folder, and what the run writes and reads
-// back there has names that can be told beforehand. They may still look into it,
-// as another user's run does into one a killed run left (halfDone()). Windows
-// has no such modes, and a disk may keep none. A folder that hands its group on
-// to what is made in it (setgid), as a team's does, stays as it was made where
-// this user is not in that group: with any change of its mode the system would
-// take that bit off, and the finished files would miss the group.
+// Shuts a hidden folder held to others' writing where it is open to it all the
+// same: it is made shut to them (open()), but an ACL a network disk hands down
+// can open it, and a folder of this user's that a team may write in, moved to
+// its name before it was held, is no less open. What the run writes and reads
+// back there has names that can be told beforehand. Others may still look into
+// it, as another user's run does into one a killed run left (halfDone()).
+// Windows has no such modes.
 function shut(held) {
   if (held.fd === null) return;
+  const { mode } = fs.fstatSync(held.fd);
+  if (!(mode & 0o022)) return;
   try {
-    const { mode, gid } = fs.fstatSync(held.fd);
-    if (mode & 0o2000 && process.getuid() !== 0 && ![process.getegid(), ...process.getgroups()].includes(gid)) return;
-    held.mode = mode & 0o7777;
-    fs.fchmodSync(held.fd, held.mode & ~0o022);
+    fs.fchmodSync(held.fd, mode & 0o7755);
   } catch {
-    // As it was made, as in a service that lets nothing set such a bit.
+    // Its disk keeps no modes, or lets nobody change one.
   }
 }
-// Gives it back to one that stays, for people to take files out of.
-function reopen(held) {
-  if (held.fd === null || held.mode === undefined) return;
+// Opens one that stays, for people to take files out of, and .old in it (`old`)
+// to those a folder made in it now is open to, as the umask or the out folder's
+// default ACL has it.
+function reopen(hidden, old) {
+  const open = path.join(wayIn(hidden), ".open");
   try {
-    fs.fchmodSync(held.fd, held.mode);
+    fs.mkdirSync(open);
+    const { mode } = fs.lstatSync(open);
+    fs.rmdirSync(open);
+    for (const { fd } of [old, hidden]) if (fd !== null) fs.fchmodSync(fd, mode & 0o7777);
   } catch {
-    // It stays shut to others.
+    // They stay shut to others.
   }
 }
 
@@ -520,13 +522,16 @@ function sameHand(held, way) {
 }
 
 // Makes a hidden folder held ready for the run that just made it, and returns
-// whether it is that one: with nothing in it, and of this process's making. In
-// its .tmp are the files the run reads back, which nobody else may even look
-// for there: what came to one's name would be laid under the user's video.
+// whether it is that one: with nothing in it, and of this process's making. One
+// that is not keeps the access it has. In its .tmp are the files the run reads
+// back, which nobody else may even look for there: what came to one's name
+// would be laid under the user's video.
 function readied(hidden) {
-  shut(hidden);
   const way = wayIn(hidden);
-  if (fs.readdirSync(way).length || !(hidden.own || sameHand(hidden, way))) return false;
+  const bare = () => !fs.readdirSync(way).length;
+  if (!bare() || !(hidden.own || sameHand(hidden, way))) return false;
+  shut(hidden);
+  if (!bare()) return false;
   sureOfName(hidden);
   fs.mkdirSync(path.join(way, ".tmp"), { mode: 0o700 });
   return true;
@@ -582,12 +587,14 @@ function remove(held) {
 }
 
 // Takes a run's own hidden folder away. One that stays is `left`, and `taken`
-// where something else has its name (asWas()). One the run made and never got
-// to hold is empty.
+// where something else has its name (asWas()), and one that went before the run
+// did, as a clean-up of the disk takes it, is `lost` (explain()). One the run
+// made and never got to hold is empty.
 function clearAway(state) {
   const { work, hidden } = state;
   if (!work) return;
   let gone = false;
+  state.lost = Boolean(hidden) && folderId(work) === null;
   if (state.room) letGo(state.room);
   if (hidden) gone = remove(hidden);
   else {
@@ -694,9 +701,10 @@ function begin(dir, inputs = []) {
 
 // The hidden folder, made the first time the run writes: inside the out
 // folder when that is there, else next to it, with the folders above it
-// that are not there yet. mkdirSync with the default mode: under a default
-// ACL the folder gets the access the out folder gives (mkdtemp's 0700 would
-// shut out the others the ACL lets in). It is held from then on, and its name
+// that are not there yet. Made with mode 0755, it gets the access the out
+// folder gives under a default ACL but the right to write, which nobody else
+// has there for a moment, and keeps a team's group (setgid), which a change of
+// mode after it could take off or be refused. It is held from then on, and its name
 // looked at each time the run asks for a file in it (hold()). One that is not
 // empty as it is held, or is another user's, is not the one just made
 // (readied()).
@@ -717,7 +725,7 @@ function open(state) {
     } finally {
       state.made = missing.map(madeAt);
     }
-    fs.mkdirSync(work);
+    fs.mkdirSync(work, { mode: 0o755 });
     state.work = work;
     const hidden = hold(work);
     let made = false;
@@ -1047,7 +1055,10 @@ function swap(state) {
   const { hidden } = state;
   const work = wayIn(hidden);
   sure(hidden);
-  fs.mkdirSync(path.join(work, ".old"));
+  // Shut to others' writing as the hidden folder is (open()): in an out folder
+  // where each may only change files of their own (its sticky bit), what is in
+  // here is no less this user's.
+  fs.mkdirSync(path.join(work, ".old"), { mode: 0o755 });
   // Held before the earlier files are looked for, and in the order they are
   // looked at before a move: .old last, whose own path goes by the hidden
   // folder's name.
@@ -1120,7 +1131,6 @@ function swap(state) {
       // folder goes, and the new files moved back into it.
       if (earlierStuck.length) {
         rest += ` The earlier ${and(earlierStuck)} could not be put back: ${it(earlierStuck)} in ${keep(state, held[2], earlierStuck, newStuck)}.`;
-        reopen(hidden);
         letAllGo(state);
       } else clearAway(state);
       unmake(state.made);
@@ -1236,6 +1246,7 @@ function keep(state, old, earlierStuck, newStuck) {
     }
   }
   if (!still(hidden)) return away;
+  reopen(hidden, old);
   const to = path.join(path.dirname(work), path.basename(work).replace(/^\.musicfit-part-/, "musicfit-kept-"));
   try {
     rename(work, to);
@@ -1272,6 +1283,7 @@ function explain(state, err) {
   let said = err;
   if (code) said = new Error(full(state, code));
   else if (err.code === "TAKEN") said = new Error(`Cannot write to ${state.dir}: ${err.message}`);
+  else if (state.lost && !state.left) said = new Error(`Cannot write to ${state.dir}: ${taken(HIDDEN, false).message}`);
   else if (inside && (state.taken || there)) said = new Error(`Cannot write to ${state.dir}: ${state.taken ? taken(HIDDEN).message : "a file that is not this run's came to its hidden folder"}`);
   else if (state.work && WHY[err.code] && typeof err.path === "string" && err.path.startsWith(state.work + path.sep)) said = new Error(`Cannot write to ${state.dir}: ${WHY[err.code]}`);
   else if (state.work) {

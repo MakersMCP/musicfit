@@ -475,11 +475,11 @@ test("every path ffmpeg is handed is whole, or a name in the hidden folder the c
   const drawn = spawnSync(real, ["-hide_banner", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=25:d=12", "-c:v", "mpeg4", path.join(start, "film.mp4")], { encoding: "utf8" });
   assert.equal(drawn.status, 0, drawn.stderr);
   // The wrapper notes the folder a call runs in, the TMPDIR it was handed and
-  // its arguments, and makes a file of its own in TMPDIR first, as mktemp
-  // does, which it takes away again.
+  // its arguments, in one write, as two calls can run at once, and makes a file
+  // of its own in TMPDIR first, as mktemp does, which it takes away again.
   const seen = path.join(root, "seen");
   const wrapper = path.join(root, "ffmpeg");
-  fs.writeFileSync(wrapper, `#!/bin/sh\nkept=$(mktemp "$TMPDIR/wrapped-XXXXXX") || exit 9\nrm -f "$kept"\n{ printf '%s\\t' "$(pwd -P)" "$TMPDIR" "$@"; printf '\\n'; } >> '${seen}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(wrapper, `#!/bin/sh\nkept=$(mktemp "$TMPDIR/wrapped-XXXXXX") || exit 9\nrm -f "$kept"\nsaid=$(printf '%s\\t' "$(pwd -P)" "$TMPDIR" "$@")\nprintf '%s\\n' "$said" >> '${seen}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
   const r = once({ track: "song.wav", voice: "voice.wav", video: "film.mp4", "video-sound": "drop", length: "300f", out: "fits/new" }, { cwd: start, env: { ...process.env, TMPDIR: "./tmp", FFMPEG_PATH: wrapper } });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(fs.existsSync(path.join(start, "fits/new/video.mp4")));

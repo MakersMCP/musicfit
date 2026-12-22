@@ -2418,10 +2418,9 @@ test("a file of the user's behind the name of a run's hidden folder, or of .tmp 
   }
 });
 
-test("where a umask of 002 lets a group write, only the run's user may write in its hidden folder, and nobody else look into .tmp in it, while the files put in place, and a folder kept for people to take files out of, have the access the umask gives; a folder that hands on a group this user is not in keeps its mode", posix, async () => {
+test("where a umask of 002 lets a group write, only the run's user may write in its hidden folder and in .old there, and nobody else look into .tmp, with no change of a mode, which could take a team's group off or be refused; the files put in place, and a folder kept for people to take files out of, have the access the umask gives", posix, async () => {
   const was = process.umask(0o002);
   const { renameSync, fchmodSync } = fs;
-  const { getegid, getgroups } = process;
   try {
     // A team's folder, whose group what is made in it gets.
     const folder = goodFit("group-writes");
@@ -2441,7 +2440,19 @@ test("where a umask of 002 lets a group write, only the run's user may write in 
       assert.deepEqual([mode(folder), mode(hidden), fs.statSync(path.join(hidden, ".tmp")).mode & 0o777], ["2775", shut, 0o700]);
       return run;
     };
+    // The first move puts the earlier cues.json in .old.
+    let changes = 0;
+    let old = null;
+    fs.fchmodSync = (...args) => {
+      changes++;
+      return fchmodSync(...args);
+    };
+    fs.renameSync = (from, to) => {
+      old ||= mode(path.dirname(to));
+      return renameSync(from, to);
+    };
     await (await filled()).commit();
+    assert.deepEqual([old, changes], [shut, 0]);
     assert.deepEqual(WRITES.map((name) => mode(path.join(folder, name))), WRITES.map(() => "664"));
     // The third move puts the new fitted.wav in; at the fourth, another
     // program has put a file of its own there, so the earlier one is kept.
@@ -2456,34 +2467,62 @@ test("where a umask of 002 lets a group write, only the run's user may write in 
       return renameSync(from, to);
     };
     await assert.rejects(run.commit(), /could not be put back: it is in .*musicfit-kept-/);
-    assert.deepEqual(fs.readdirSync(folder).filter((name) => name.startsWith("musicfit-kept-")).map((name) => mode(path.join(folder, name))), [open]);
-    fs.renameSync = renameSync;
-    // One whose group is not this user's, played, and one in a service that
-    // refuses a mode with that bit: both stay as they were made, and the run
-    // goes on.
-    const asMade = () => {
-      const run = out.begin(folder);
-      const hidden = path.dirname(run.file("cues.json"));
-      const seen = mode(hidden);
-      run.abort();
-      return seen;
-    };
-    if (open.startsWith("2")) {
-      process.getegid = () => 54321;
-      process.getgroups = () => [54321];
-      assert.equal(asMade(), process.getuid() === 0 ? shut : open);
-      Object.assign(process, { getegid, getgroups });
-      fs.fchmodSync = (fd, to) => {
-        if (to & 0o2000) throw Object.assign(new Error("EPERM: operation not permitted, fchmod"), { code: "EPERM" });
-        return fchmodSync(fd, to);
-      };
-      assert.equal(asMade(), open);
-    }
+    const [kept, ...others] = fs.readdirSync(folder).filter((name) => name.startsWith("musicfit-kept-"));
+    assert.deepEqual([others, mode(path.join(folder, kept)), mode(path.join(folder, kept, ".old"))], [[], open, open]);
+    assert.deepEqual(fs.readdirSync(path.join(folder, kept)).sort(), [".old", "musicfit-kept.txt"]);
   } finally {
     Object.assign(fs, { renameSync, fchmodSync });
-    Object.assign(process, { getegid, getgroups });
     process.umask(was);
   }
+});
+
+test("a folder of the user's own that a team may write in, moved to the name of a run's hidden folder before the run holds it, keeps its files and its access where it has any, and is shut to the others before the run works in it where it is empty", posix, () => {
+  const folder = goodFit("own-hidden");
+  const { mkdirSync } = fs;
+  const mode = (at) => (fs.statSync(at).mode & 0o777).toString(8);
+  // Moves the folder made aside and one of the user's own to its name.
+  const swapped = (files) => {
+    const own = path.join(dir, `own-hidden-${files.length}`);
+    mkdirSync(own);
+    for (const name of files) fs.writeFileSync(path.join(own, name), "mine\n");
+    fs.chmodSync(own, 0o775);
+    fs.mkdirSync = (at, ...rest) => {
+      const made = mkdirSync(at, ...rest);
+      if (!PART.test(at)) return made;
+      fs.mkdirSync = mkdirSync;
+      fs.renameSync(at, `${own}-aside`);
+      fs.renameSync(own, at);
+      return made;
+    };
+  };
+  try {
+    swapped(["letter.txt"]);
+    const refused = out.begin(folder);
+    assert.throws(() => refused.file("fitted.wav"), /something else took the place of the run's hidden folder/);
+    refused.abort();
+    const [name] = fs.readdirSync(folder).filter((each) => PART.test(path.sep + each));
+    assert.deepEqual([mode(path.join(folder, name)), fs.readdirSync(path.join(folder, name))], ["775", ["letter.txt"]]);
+    fs.rmSync(path.join(folder, name), { recursive: true });
+    swapped([]);
+    const run = out.begin(folder);
+    const hidden = path.dirname(run.file("fitted.wav"));
+    assert.deepEqual([mode(hidden), fs.readdirSync(hidden)], ["755", [".tmp"]]);
+    run.abort();
+    assert.ok(!fs.existsSync(hidden));
+  } finally {
+    fs.mkdirSync = mkdirSync;
+  }
+});
+
+test("a run whose hidden folder went while it worked, as a clean-up of the disk takes it, says that, and not what ffmpeg said of a file it could not open", posix, () => {
+  const folder = goodFit("hidden-gone");
+  const before = snapshot(folder);
+  const run = out.begin(folder);
+  fs.rmSync(path.dirname(run.file("fitted.wav")), { recursive: true });
+  run.abort();
+  const said = 'ffmpeg: "Error opening output sound.m4a.0.m4a: No such file or directory"';
+  assert.equal(run.explain(Object.assign(new Error(said), { said })).message, `Cannot write to ${folder}: the run's hidden folder is not there any more`);
+  assert.deepEqual(snapshot(folder), before);
 });
 
 test("another user's folder at the name of a run's hidden folder by the time the run holds it is not taken for the one it made, and one on a disk that gives all that is made there to one number is", users, async () => {
