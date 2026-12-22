@@ -4,7 +4,11 @@
 # $MUSICFIT_TEST_ASIDE and puts a link to $MUSICFIT_TEST_TO at its name, as
 # another user who may write beside it can.
 for arg do last=$arg; done
-if [ "${last##*/}" = "$MUSICFIT_TEST_NAME" ] && [ "$last" != "$MUSICFIT_TEST_NAME" ]; then
-  mv "${last%/*}" "$MUSICFIT_TEST_ASIDE" && ln -s "$MUSICFIT_TEST_TO" "${last%/*}"
+if [ "${last##*/}" = "$MUSICFIT_TEST_NAME" ]; then
+  case $last in
+    */*) at=${last%/*} ;;
+    *) at=$(pwd -P) ;;
+  esac
+  mv "$at" "$MUSICFIT_TEST_ASIDE" && ln -s "$MUSICFIT_TEST_TO" "$at"
 fi
 exec ffmpeg "$@"

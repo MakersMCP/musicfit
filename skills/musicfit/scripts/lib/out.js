@@ -471,6 +471,67 @@ function sureOfName(held) {
   if (wayIn(held) === held.at) sure(held);
 }
 
+// Takes the right to write in the hidden folder a run just made from all
+// others, by the folder itself. A umask of 002 or a default ACL gives it to
+// them where several users save in one folder, and what the run writes and reads
+// back there has names that can be told beforehand. They may still look into it,
+// as another user's run does into one a killed run left (halfDone()). Windows
+// has no such modes, and a disk may keep none. A folder that hands its group on
+// to what is made in it (setgid), as a team's does, stays as it was made where
+// this user is not in that group: with any change of its mode the system would
+// take that bit off, and the finished files would miss the group.
+function shut(held) {
+  if (held.fd === null) return;
+  try {
+    const { mode, gid } = fs.fstatSync(held.fd);
+    if (mode & 0o2000 && process.getuid() !== 0 && ![process.getegid(), ...process.getgroups()].includes(gid)) return;
+    held.mode = mode & 0o7777;
+    fs.fchmodSync(held.fd, held.mode & ~0o022);
+  } catch {
+    // As it was made, as in a service that lets nothing set such a bit.
+  }
+}
+// Gives it back to one that stays, for people to take files out of.
+function reopen(held) {
+  if (held.fd === null || held.mode === undefined) return;
+  try {
+    fs.fchmodSync(held.fd, held.mode);
+  } catch {
+    // It stays shut to others.
+  }
+}
+
+// Whether a folder held that has another user's number is of this process's
+// making all the same: an NFS or an SMB disk gives whatever is made on it to one
+// number, so a file made there now has that one too. The file has the name of
+// the folder made after it, by which a later run knows a hidden one
+// (madeByRun()).
+function sameHand(held, way) {
+  const file = path.join(way, ".tmp");
+  sureOfName(held);
+  const made = fs.openSync(file, "wx", 0o600);
+  try {
+    return fs.fstatSync(made).uid === (held.fd === null ? fs.lstatSync(held.at) : fs.fstatSync(held.fd)).uid;
+  } finally {
+    fs.closeSync(made);
+    sureOfName(held);
+    fs.unlinkSync(file);
+  }
+}
+
+// Makes a hidden folder held ready for the run that just made it, and returns
+// whether it is that one: with nothing in it, and of this process's making. In
+// its .tmp are the files the run reads back, which nobody else may even look
+// for there: what came to one's name would be laid under the user's video.
+function readied(hidden) {
+  shut(hidden);
+  const way = wayIn(hidden);
+  if (fs.readdirSync(way).length || !(hidden.own || sameHand(hidden, way))) return false;
+  sureOfName(hidden);
+  fs.mkdirSync(path.join(way, ".tmp"), { mode: 0o700 });
+  return true;
+}
+
 // Removes what a folder held holds, but for the entry `keep`. A folder in it
 // is held and emptied the same way: rmSync() of a whole tree follows a link
 // that comes to a folder's name between its look at it and its reading of it.
@@ -527,6 +588,7 @@ function clearAway(state) {
   const { work, hidden } = state;
   if (!work) return;
   let gone = false;
+  if (state.room) letGo(state.room);
   if (hidden) gone = remove(hidden);
   else {
     try {
@@ -605,11 +667,12 @@ function begin(dir, inputs = []) {
     target: path.resolve(dir),
     work: null,
     hidden: null,
+    room: null,
     made: [],
     ended: false,
     removing: null,
     file: (name) => path.join(open(state), name),
-    scratch: (name) => path.join(open(state), ".tmp", name),
+    scratch: (name) => path.join(room(state), name),
     removes: async (writes) => {
       await commitDone(state.dir, state.inputs);
       return (state.removing = earlier(state.target).filter((name) => !writes.includes(name)));
@@ -635,7 +698,8 @@ function begin(dir, inputs = []) {
 // ACL the folder gets the access the out folder gives (mkdtemp's 0700 would
 // shut out the others the ACL lets in). It is held from then on, and its name
 // looked at each time the run asks for a file in it (hold()). One that is not
-// empty as it is held is not the one just made.
+// empty as it is held, or is another user's, is not the one just made
+// (readied()).
 function open(state) {
   if (state.work) {
     sure(state.hidden);
@@ -656,13 +720,16 @@ function open(state) {
     fs.mkdirSync(work);
     state.work = work;
     const hidden = hold(work);
-    if (fs.readdirSync(wayIn(hidden)).length) {
-      letGo(hidden);
-      throw taken(HIDDEN);
+    let made = false;
+    try {
+      made = readied(hidden);
+    } finally {
+      if (!made) letGo(hidden);
     }
+    if (!made) throw taken(HIDDEN);
     state.hidden = hidden;
     sure(hidden);
-    fs.mkdirSync(path.join(wayIn(hidden), ".tmp"));
+    state.room = hold(path.join(wayIn(hidden), ".tmp"), `.tmp in ${HIDDEN}`);
   } catch (err) {
     clearAway(state);
     state.work = null;
@@ -673,6 +740,21 @@ function open(state) {
   }
   sure(state.hidden);
   return work;
+}
+
+// The folder in the hidden one for what the run reads back, by the way in that
+// a program started in it takes too: every call of ffmpeg on a file of it runs
+// there and is given the file's name alone.
+function room(state) {
+  open(state);
+  sureOfName(state.room);
+  return wayIn(state.room);
+}
+
+// Lets go of the folders of a run held.
+function letAllGo(state) {
+  if (state.room) letGo(state.room);
+  if (state.hidden) letGo(state.hidden);
 }
 
 function ended(state, well) {
@@ -789,7 +871,7 @@ function takeOver(target, stale) {
 // the half done commit of another user's run, with that run's hidden folder
 // `work`, in it or next to it.
 const halfDoneBy = (dir, work) =>
-  `a musicfit run of another user was killed there while it put its files in place, which that user's next run there puts right. Where nothing of that run is to be kept, remove ${path.join(dir, LOCK)} and ${path.join(path.dirname(work) === path.resolve(dir) ? dir : path.dirname(dir), path.basename(work))}`;
+  `a musicfit run of another user was killed there while it put its files in place, which that user's next run there puts right. Where nothing of that run is to be kept, remove ${path.join(dir, LOCK)} and, where your account may, ${path.join(path.dirname(work) === path.resolve(dir) ? dir : path.dirname(dir), path.basename(work))}`;
 
 // The hidden folder of the run `pid`, in the out folder or next to it, that
 // still holds its cues.json: one killed before it had put all its files in.
@@ -1038,7 +1120,8 @@ function swap(state) {
       // folder goes, and the new files moved back into it.
       if (earlierStuck.length) {
         rest += ` The earlier ${and(earlierStuck)} could not be put back: ${it(earlierStuck)} in ${keep(state, held[2], earlierStuck, newStuck)}.`;
-        letGo(hidden);
+        reopen(hidden);
+        letAllGo(state);
       } else clearAway(state);
       unmake(state.made);
       if (newStuck.length) rest += ` The new ${and(newStuck)} could not be taken out again, so in ${still(held[0]) ? "" : "the folder that was at "}${state.dir} ${it(newStuck)} this run's.`;
@@ -1182,8 +1265,10 @@ function full(state, code) {
 function explain(state, err) {
   if (err.told) return err;
   const code = ["ENOSPC", "EDQUOT"].includes(err.code) ? err.code : fullDisk(err.said);
-  const inside = Boolean(state.work) && [err.path, err.said].some((text) => String(text).includes(state.work + path.sep));
-  const there = err.code === "EEXIST" || / already exists\. Exiting\.$/m.test(ownLines(err.said || ""));
+  // All that ffmpeg writes goes there.
+  const found = / already exists\. Exiting\.$/m.test(ownLines(err.said || ""));
+  const inside = Boolean(state.work) && (found || [err.path, err.said].some((text) => String(text).includes(state.work + path.sep)));
+  const there = err.code === "EEXIST" || found;
   let said = err;
   if (code) said = new Error(full(state, code));
   else if (err.code === "TAKEN") said = new Error(`Cannot write to ${state.dir}: ${err.message}`);

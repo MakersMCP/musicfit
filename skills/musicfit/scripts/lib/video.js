@@ -407,8 +407,11 @@ async function ownSound(file, n, start, stream = 0) {
 // peak of a loud fit held to -1 dBTP to +3.3 dBTP on 4.4 and 8 alike, and
 // limiting it again to take that off took loudness with it. Both versions
 // know the coder by this name.
+// Written, as it is read back, by its name from its own folder (room() in
+// out.js).
 async function encodeAac(samples, file) {
-  await run(["-v", "error", "-f", "f32le", "-ar", String(RATE), "-ac", "2", "-i", "pipe:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "256k", "-n", where(file)], samples, { writes: where(file) });
+  const name = path.basename(file);
+  await run(["-v", "error", "-f", "f32le", "-ar", String(RATE), "-ac", "2", "-i", "pipe:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "256k", "-n", name], samples, { writes: name, cwd: path.dirname(file) });
 }
 
 // The video's picture, copied packet for packet, over `sound` (an .m4a),

@@ -1106,7 +1106,7 @@ test("the hidden folder of another user's run is neither put back nor swept: a h
   const work = await cutShort(folder);
   const before = snapshot(folder);
   const theirs = (at) => (at === work ? ANOTHER : undefined);
-  const said = `a musicfit run of another user was killed there while it put its files in place, which that user's next run there puts right. Where nothing of that run is to be kept, remove ${path.join(folder, out.LOCK)} and ${work}`;
+  const said = `a musicfit run of another user was killed there while it put its files in place, which that user's next run there puts right. Where nothing of that run is to be kept, remove ${path.join(folder, out.LOCK)} and, where your account may, ${work}`;
   await ownedBy(theirs, async () => {
     await assert.rejects(out.claim(folder, WRITES), { message: `Cannot write to ${folder}: ${said}, or give another --out` });
     const late = out.begin(folder);
@@ -2372,34 +2372,136 @@ test("a folder of the user's that has a killed run's hidden folder's name stays,
   }
 });
 
-test("a file of the user's behind the name of a run's hidden folder, or of .tmp in it, by the time ffmpeg writes there is not written over: the run fails and says so where that file has the name of the run's own, and a sound.m4a of theirs stays as well", posix, async () => {
+test("a file of the user's behind the name of a run's hidden folder, or of .tmp in it, by the time ffmpeg writes there is not written over, nor laid under the video: the run fails and says so, and where only .tmp lost its name it goes on in the one it made", posix, async () => {
   const film = path.join(dir, "taken-film.mp4");
   const made = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-c:v", "mpeg4", film], { encoding: "utf8" });
   assert.equal(made.status, 0, made.stderr);
   const folder = goodFit("taken-by-ffmpeg");
   const before = snapshot(folder);
-  // What ffmpeg writes as the name is taken, and what the user's folder has.
-  for (const [name, theirs] of [["fitted.wav", "fitted.wav"], ["video.mp4", "video.mp4"], ["sound.m4a.0.m4a", "sound.m4a.0.m4a"], ["sound.m4a.0.m4a", "sound.m4a"]]) {
-    const photos = path.join(dir, `taken-by-ffmpeg-${theirs}`);
+  // The sound of a file, packet by packet.
+  const soundOf = (file) => {
+    const { status, stdout, stderr } = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-i", file, "-map", "0:a:0", "-c", "copy", "-f", "md5", "-"], { encoding: "utf8" });
+    assert.equal(status, 0, stderr);
+    return stdout;
+  };
+  // What ffmpeg writes as the name is taken. The user's folder has a file of
+  // that name, for the sound a real one, as a recording of theirs is.
+  for (const name of ["fitted.wav", "video.mp4", "sound.m4a.0.m4a"]) {
+    const photos = path.join(dir, `taken-by-ffmpeg-${name}`);
     const aside = `${photos}-aside`;
+    const theirs = path.join(photos, name);
     fs.mkdirSync(photos);
-    fs.writeFileSync(path.join(photos, theirs), `the user's ${theirs}\n`);
+    if (name.startsWith("sound")) {
+      const tone = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12", "-ac", "2", "-c:a", "aac", theirs], { encoding: "utf8" });
+      assert.equal(tone.status, 0, tone.stderr);
+    } else fs.writeFileSync(theirs, `the user's ${name}\n`);
+    const kept = fs.readFileSync(theirs);
     const run = cli([fixture("house").file, "--length", "12", "--video", film, "--video-sound", "drop", "--out", folder], { FFMPEG_PATH: path.join(FIXTURES, "taken", "ffmpeg"), MUSICFIT_TEST_NAME: name, MUSICFIT_TEST_TO: photos, MUSICFIT_TEST_ASIDE: aside });
     assert.ok(fs.existsSync(aside), `${name}: nothing took the name: ${run.stderr}`);
-    assert.equal(fs.readFileSync(path.join(photos, theirs), "utf8"), `the user's ${theirs}\n`, `${theirs}: ${run.stderr}`);
-    // The run's own went there as a new file, and was read from there.
-    if (theirs !== name) break;
-    assert.deepEqual(fs.readdirSync(photos), [theirs], `${name}: ${run.stderr}`);
+    assert.ok(fs.readFileSync(theirs).equals(kept), `${name}: ${run.stderr}`);
+    assert.deepEqual(fs.readdirSync(photos), [name], `${name}: ${run.stderr}`);
+    if (name.startsWith("sound")) {
+      // Through .tmp itself, which only Linux gives a way into.
+      if (process.platform !== "linux") continue;
+      assert.equal(run.status, 0, run.stderr);
+      const under = soundOf(path.join(folder, "video.mp4"));
+      assert.ok(fs.readdirSync(aside).some((each) => soundOf(path.join(aside, each)) === under), "the video's sound is none the run made");
+      assert.notEqual(under, soundOf(theirs));
+      assert.deepEqual(fs.readdirSync(folder).filter((each) => each.startsWith(".")), []);
+      continue;
+    }
     assert.equal(run.status, 1, `${name}: ${run.stderr}`);
     const part = fs.readdirSync(folder).find((e) => PART.test(path.sep + e));
-    // .tmp alone was another's for the sound, and the hidden folder went.
-    if (name.startsWith("sound")) assert.ok(run.stderr.endsWith(`\nmusicfit: Cannot write to ${folder}: a file that is not this run's came to its hidden folder\n`), run.stderr);
-    else {
-      assert.ok(run.stderr.endsWith(`\nmusicfit: Cannot write to ${folder}: something else took the place of the run's hidden folder. ${folder} is as it was but for ${path.join(folder, part)}, which is no longer the hidden folder this run made: the run moved and removed nothing there.\n`), `${name}: ${run.stderr}`);
-      fs.unlinkSync(path.join(folder, part));
-    }
+    assert.ok(run.stderr.endsWith(`\nmusicfit: Cannot write to ${folder}: something else took the place of the run's hidden folder. ${folder} is as it was but for ${path.join(folder, part)}, which is no longer the hidden folder this run made: the run moved and removed nothing there.\n`), `${name}: ${run.stderr}`);
+    fs.unlinkSync(path.join(folder, part));
     assert.deepEqual(snapshot(folder), before, name);
   }
+});
+
+test("where a umask of 002 lets a group write, only the run's user may write in its hidden folder, and nobody else look into .tmp in it, while the files put in place, and a folder kept for people to take files out of, have the access the umask gives; a folder that hands on a group this user is not in keeps its mode", posix, async () => {
+  const was = process.umask(0o002);
+  const { renameSync, fchmodSync } = fs;
+  const { getegid, getgroups } = process;
+  try {
+    // A team's folder, whose group what is made in it gets.
+    const folder = goodFit("group-writes");
+    fs.chmodSync(folder, 0o2775);
+    const mode = (at) => (fs.statSync(at).mode & 0o7777).toString(8);
+    const plain = path.join(folder, "plain");
+    fs.mkdirSync(plain);
+    const [open, shut] = [mode(plain), (fs.statSync(plain).mode & 0o7755).toString(8)];
+    fs.rmdirSync(plain);
+    assert.notEqual(open, shut);
+    const filled = async () => {
+      const run = out.begin(folder);
+      fs.writeFileSync(run.scratch("sound.m4a.0.m4a"), "new sound\n", out.NEW);
+      for (const name of ["fitted.wav", "seams.png", "FIT.md"]) fs.writeFileSync(run.file(name), `new ${name}\n`, out.NEW);
+      await out.record(run, { musicfit: "test", file: "fitted.wav", mix: null, video: null, run: "new" });
+      const hidden = path.dirname(run.file("cues.json"));
+      assert.deepEqual([mode(folder), mode(hidden), fs.statSync(path.join(hidden, ".tmp")).mode & 0o777], ["2775", shut, 0o700]);
+      return run;
+    };
+    await (await filled()).commit();
+    assert.deepEqual(WRITES.map((name) => mode(path.join(folder, name))), WRITES.map(() => "664"));
+    // The third move puts the new fitted.wav in; at the fourth, another
+    // program has put a file of its own there, so the earlier one is kept.
+    const run = await filled();
+    let count = 0;
+    fs.renameSync = (from, to) => {
+      if (++count === 4) {
+        fs.rmSync(path.join(folder, "fitted.wav"));
+        fs.writeFileSync(path.join(folder, "fitted.wav"), "another program's\n");
+        throw Object.assign(new Error("not now"), { code: "EIO" });
+      }
+      return renameSync(from, to);
+    };
+    await assert.rejects(run.commit(), /could not be put back: it is in .*musicfit-kept-/);
+    assert.deepEqual(fs.readdirSync(folder).filter((name) => name.startsWith("musicfit-kept-")).map((name) => mode(path.join(folder, name))), [open]);
+    fs.renameSync = renameSync;
+    // One whose group is not this user's, played, and one in a service that
+    // refuses a mode with that bit: both stay as they were made, and the run
+    // goes on.
+    const asMade = () => {
+      const run = out.begin(folder);
+      const hidden = path.dirname(run.file("cues.json"));
+      const seen = mode(hidden);
+      run.abort();
+      return seen;
+    };
+    if (open.startsWith("2")) {
+      process.getegid = () => 54321;
+      process.getgroups = () => [54321];
+      assert.equal(asMade(), process.getuid() === 0 ? shut : open);
+      Object.assign(process, { getegid, getgroups });
+      fs.fchmodSync = (fd, to) => {
+        if (to & 0o2000) throw Object.assign(new Error("EPERM: operation not permitted, fchmod"), { code: "EPERM" });
+        return fchmodSync(fd, to);
+      };
+      assert.equal(asMade(), open);
+    }
+  } finally {
+    Object.assign(fs, { renameSync, fchmodSync });
+    Object.assign(process, { getegid, getgroups });
+    process.umask(was);
+  }
+});
+
+test("another user's folder at the name of a run's hidden folder by the time the run holds it is not taken for the one it made, and one on a disk that gives all that is made there to one number is", users, async () => {
+  const folder = goodFit("another-hidden");
+  const before = snapshot(folder);
+  await ownedBy((at) => (PART.test(at) ? ANOTHER : undefined), () => {
+    const run = out.begin(folder);
+    assert.throws(() => run.file("fitted.wav"), { message: `Cannot write to ${folder}: something else took the place of the run's hidden folder` });
+    run.abort();
+  });
+  assert.deepEqual(snapshot(folder), before);
+  await ownedBy((at) => (at.startsWith(folder + path.sep) || at.startsWith("/proc/self/fd/") ? ANOTHER : undefined), () => {
+    const run = out.begin(folder);
+    fs.writeFileSync(run.scratch("sound.m4a.0.m4a"), "new sound\n", out.NEW);
+    fs.writeFileSync(run.file("fitted.wav"), "new fitted.wav\n", out.NEW);
+    run.abort();
+  });
+  assert.deepEqual(snapshot(folder), before);
 });
 
 // The escape rule of the train (kit lesson 3.18), all in one name: a CSI
