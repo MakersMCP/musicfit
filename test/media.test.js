@@ -101,7 +101,7 @@ const HEADS = {
   asf: [Buffer.from([0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, 0xa6, 0xd9, 0, 0xaa, 0, 0x62, 0xce, 0x6c])],
   avi: [latin("RIFF\0\0\0\0AVI LIST")],
   flv: [latin("FLV\x01\x05\0\0\0\x09\0\0\0\0")],
-  mxf: [Buffer.from([6, 0x0e, 0x2b, 0x34, 2, 5, 1, 1, 0x0d, 1, 2, 1, 1, 2, 4, 0])],
+  mxf: [Buffer.from([6, 0x0e, 0x2b, 0x34, 2, 5, 1, 1, 0x0d, 1, 2, 1, 1, 2, 4, 0, 0x83, 0, 0, 0x78, 0, 1, 0, 3])],
   dv: [Buffer.from([0x1f, 7, 0, 0x3f, 0, 0]), Buffer.from([0x1f, 7, 0, 0xbf, 0, 0])],
   ivf: [latin("DKIF\0\0\x20\0VP80")],
   apng: [Buffer.concat([Buffer.from(PNG), chunk("IHDR", 13), chunk("acTL", 8), chunk("IDAT", 4)])],
@@ -381,10 +381,14 @@ test("an MP3 or an AAC behind an ID3v2 tag whose size is written as a plain numb
     // the format has it, such a tag ends in the cover, or in the zero bytes
     // taggers fill it up with. The first frame can come after zero bytes no
     // tag counts too. ffmpeg looks for what it says only right where it starts.
+    // And some taggers counted the tag's own ten bytes in that number, and an
+    // empty tag of another's can follow: ffmpeg reads both, and either was
+    // refused as no kind of file musicfit reads. Behind zero bytes and a tag,
+    // as ffmpeg writes one itself, LAME's first frame was passed too.
     const lengths = [odd, even, 200, 300, 1000, 3900];
     const filled = (length) => Buffer.concat([tag(length).subarray(0, 74), Buffer.alloc(length - 64)]);
     const zeros = Buffer.alloc(500);
-    for (const before of [...lengths.map((length) => tag(length)), ...lengths.map(filled), Buffer.concat([tag(300), zeros]), Buffer.concat([id3("x".repeat(300)), zeros]), zeros]) {
+    for (const before of [...lengths.map((length) => tag(length)), ...lengths.map(filled), Buffer.concat([tag(300), zeros]), Buffer.concat([id3("x".repeat(300)), zeros]), zeros, tag(120_000, u32(120_010)), Buffer.concat([tag(120_000), latin("ID3\x03\0\0\0\0\0\0")]), Buffer.concat([zeros, id3("x")])]) {
       const said = `${name} after ${before.length} bytes that end in ${before.subarray(-4).toString("hex")}`;
       fs.writeFileSync(file, Buffer.concat([before, fs.readFileSync(bare)]));
       assert.deepEqual(tell("it", file), { format: name.slice(6), skip: before.length }, said);
