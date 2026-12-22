@@ -456,11 +456,13 @@ function reason(said, code, signal) {
 // trailer of <file>: No space left on device" and leaves a file no player
 // reads. A call that writes `file` and says so, in those words for that
 // file or in ffmpeg 7's for its output, has failed, whatever its exit
-// code. They are read in its own lines alone, so a file's name or a word in
-// it, as in what ffmpeg says of a video it reads, is never taken for them.
+// code. So has one that finds a file at that name, which no call writes over
+// (-n), as it is not the run's own: ffmpeg 8 says so and exits with 0. They are
+// read in its own lines alone, so a file's name or a word in it, as in what
+// ffmpeg says of a video it reads, is never taken for them.
 function unfinished(said, file) {
   const own = `\n${ownLines(said)}`;
-  return own.includes(`\nError writing trailer of ${file}: `) || /\n\[out#\d+\/\w+ @ 0x[0-9a-f]+\] Error writing trailer\b/.test(own);
+  return own.includes(`\nError writing trailer of ${file}: `) || own.includes(`\nFile '${file}' already exists. Exiting.`) || /\n\[out#\d+\/\w+ @ 0x[0-9a-f]+\] Error writing trailer\b/.test(own);
 }
 
 // The ffmpeg processes running now, so a run that is stopped stops them
@@ -662,7 +664,7 @@ function unreadSound(file, said, layout) {
 // header's note of the ffmpeg that wrote it, so any ffmpeg writes the same
 // bytes for the same sound.
 async function encodeWav(samples, file, { rate = RATE, channels = 2 } = {}) {
-  await run(["-v", "error", "-f", "f32le", "-ar", String(rate), "-ac", String(channels), "-i", "pipe:0", "-c:a", "pcm_s24le", "-fflags", "+bitexact", "-y", where(file)], samples, { writes: where(file) });
+  await run(["-v", "error", "-f", "f32le", "-ar", String(rate), "-ac", String(channels), "-i", "pipe:0", "-c:a", "pcm_s24le", "-fflags", "+bitexact", "-n", where(file)], samples, { writes: where(file) });
 }
 
 // EBU R128 loudness as ffmpeg's ebur128 meter reads it: integrated

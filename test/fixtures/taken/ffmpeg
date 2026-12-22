@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs the ffmpeg on PATH, but right before the call that writes a file named
+# $MUSICFIT_TEST_NAME it moves the folder that file goes into to
+# $MUSICFIT_TEST_ASIDE and puts a link to $MUSICFIT_TEST_TO at its name, as
+# another user who may write beside it can.
+for arg do last=$arg; done
+if [ "${last##*/}" = "$MUSICFIT_TEST_NAME" ] && [ "$last" != "$MUSICFIT_TEST_NAME" ]; then
+  mv "${last%/*}" "$MUSICFIT_TEST_ASIDE" && ln -s "$MUSICFIT_TEST_TO" "${last%/*}"
+fi
+exec ffmpeg "$@"

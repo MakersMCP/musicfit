@@ -45,6 +45,10 @@ const LOCK_BARE = 5 * 1000;
 
 const lstat = (at) => fs.lstatSync(at, { throwIfNoEntry: false });
 
+// How a run writes a file into its hidden folder: as a new one, never over a
+// file that is there, nor through a link.
+const NEW = { flag: "wx" };
+
 const WHY = { EACCES: "permission denied", EPERM: "permission denied", EROFS: "the disk is read-only", ENOTDIR: "a file is in the way", ENOSPC: "the disk is full", EDQUOT: "the disk quota is used up", ENAMETOOLONG: "its name is too long" };
 
 // Whether what `s`, an lstat, tells of is this user's own. Windows names no
@@ -305,7 +309,7 @@ async function record(run, c) {
     c.sha256[name] = await digestOf(run.file(name));
   }
   c.sha256["cues.json"] = hash(cuesText(c));
-  fs.writeFileSync(run.file("cues.json"), cuesText(c));
+  fs.writeFileSync(run.file("cues.json"), cuesText(c), NEW);
 }
 
 // Whether two paths name one file, however each is reached.
@@ -402,33 +406,138 @@ function rename(from, to) {
   }
 }
 
-// Removes a file or a folder with all it holds. Returns whether it is gone:
+// A folder's number on its disk, null where no folder is at `at`, as where a
+// link is.
+const folderId = (at) => {
+  try {
+    const s = fs.lstatSync(at, { bigint: true });
+    return s.isDirectory() ? `${s.dev}:${s.ino}` : null;
+  } catch {
+    return null;
+  }
+};
+
+// Holds a folder open: a run's hidden folder from when it is made, or a later
+// run finds it, until it is gone, and those a run moves files between. Another
+// user who may write in the folder one stands in can move it away and put a
+// link, or another folder, at its name, where a step by that name would write
+// over, move or remove files of the user's own. So right before each step the
+// run looks whether the name still is the folder held (sure()), and it moves
+// and removes through the folder itself where it can (wayIn()). A folder held
+// keeps its number, which Linux draws anew for one of a FAT disk that it reads
+// again. No link is held. Windows opens no folder, and one that may not be read
+// is not opened: there its number alone tells it. `own` is whether it is this
+// user's, and `name` what a refusal calls it.
+const HIDDEN = "the run's hidden folder";
+function hold(at, name = HIDDEN) {
+  const { O_RDONLY, O_DIRECTORY = 0, O_NOFOLLOW = 0 } = fs.constants;
+  let fd = null;
+  try {
+    if (process.platform !== "win32") fd = fs.openSync(at, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  } catch (err) {
+    if (["ELOOP", "ENOTDIR"].includes(err.code)) throw taken(name);
+    if (!["EACCES", "EPERM"].includes(err.code)) throw err;
+  }
+  const s = fd === null ? null : fs.fstatSync(fd, { bigint: true });
+  return { at, name, fd, id: s ? `${s.dev}:${s.ino}` : folderId(at), own: !s || mine({ uid: Number(s.uid) }) };
+}
+function letGo(held) {
+  if (held.fd === null) return;
+  try {
+    fs.closeSync(held.fd);
+  } catch {
+    // Closed already.
+  }
+  held.fd = null;
+}
+
+const still = ({ at, id }) => id !== null && folderId(at) === id;
+const taken = (name, there = true) => Object.assign(new Error(there ? `something else took the place of ${name}` : `${name} is not there any more`), { code: "TAKEN" });
+function sure(held) {
+  if (!still(held)) throw taken(held.name, Boolean(lstat(held.at)));
+}
+
+// The way into a folder held: by its descriptor on Linux, where no name stands
+// between a look and the step after it, else by its name, as where /proc is
+// not mounted.
+function wayIn({ at, fd, id }) {
+  const way = `/proc/self/fd/${fd}`;
+  return process.platform === "linux" && fd !== null && folderId(`${way}/.`) === id ? way : at;
+}
+// The look before a step that puts a file back: through the folder itself it is
+// made in that very one, whatever has its name by then, so only where the name
+// is the way in.
+function sureOfName(held) {
+  if (wayIn(held) === held.at) sure(held);
+}
+
+// Removes what a folder held holds, but for the entry `keep`. A folder in it
+// is held and emptied the same way: rmSync() of a whole tree follows a link
+// that comes to a folder's name between its look at it and its reading of it.
+// .tmp goes last, as a later run knows a hidden folder by it (madeByRun()).
+function empty(held, keep = null) {
+  const way = wayIn(held);
+  const names = fs.readdirSync(way).filter((name) => name !== keep);
+  for (const name of names.sort((a, b) => (a === ".tmp") - (b === ".tmp"))) {
+    const at = path.join(way, name);
+    const inner = isFolder(at) ? hold(at) : null;
+    try {
+      if (way === held.at) sure(held);
+      if (inner) empty(inner);
+      else fs.rmSync(at, { force: true });
+    } finally {
+      if (inner) letGo(inner);
+    }
+    if (inner) fs.rmdirSync(at);
+  }
+}
+
+// Removes a hidden folder held with all it holds. Returns whether it is gone:
 // a file held open (on Windows), or a folder that may not be changed, keeps
-// it, and the run says so. What is still there after an error that may pass,
-// or after none, is removed again, up to five times over 1.5 s, as Node 22's
-// rmSync() does by itself. Node 24's gives up without an error, and leaves the
-// rest, once something in a folder is gone before it comes to it, as when
-// another run removes the same one; for one in use it gives an error with no
-// code, its own retries at no time apart; and it takes ENOTEMPTY as final,
-// which a disk mounted through FUSE, as Linux mounts an NTFS one, gives while
-// a program still holds a file that was removed from the folder.
+// it, and the run says so, and what else has its name by now stays. After an
+// error that may pass it is removed again, up to five times over 1.5 s: as
+// when another run removes the same one, or on a disk mounted through FUSE, as
+// Linux mounts an NTFS one, which gives ENOTEMPTY while a program still holds
+// a file that was removed from the folder.
 const AGAIN = new Set(["EBUSY", "EMFILE", "ENFILE", "ENOENT", "ENOTEMPTY", "EPERM"]);
-function remove(at) {
+function remove(held) {
   for (let tries = 1; ; tries++) {
     let final = false;
     try {
-      fs.rmSync(at, { recursive: true, force: true });
+      empty(held);
+      sure(held);
+      fs.rmdirSync(held.at);
     } catch (err) {
       final = Boolean(err.code) && !AGAIN.has(err.code);
     }
     try {
-      if (!lstat(at)) return true;
+      if (!lstat(held.at)) return true;
     } catch {
       return false;
     }
     if (final || tries > 5) return false;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * tries);
   }
+}
+
+// Takes a run's own hidden folder away. One that stays is `left`, and `taken`
+// where something else has its name (asWas()). One the run made and never got
+// to hold is empty.
+function clearAway(state) {
+  const { work, hidden } = state;
+  if (!work) return;
+  let gone = false;
+  if (hidden) gone = remove(hidden);
+  else {
+    try {
+      fs.rmdirSync(work);
+      gone = true;
+    } catch {
+      // Something else, which is told.
+    }
+  }
+  if (!gone) Object.assign(state, { left: work, taken: !hidden || !still(hidden) });
+  if (hidden) letGo(hidden);
 }
 
 // A path in the out folder or next to it, written from the out folder as
@@ -439,10 +548,12 @@ function shown(state, at) {
 
 // What a run that did not end well says of its out folder once it has
 // taken its own files away: as it was, or as it was but for its hidden
-// folder, when that could not be removed.
+// folder, when that could not be removed, or for what has its name now.
 function asWas(state) {
   if (!state.left) return `${state.dir} is as it was`;
-  return `${state.dir} is as it was but for the hidden folder ${shown(state, state.left)}, which could not be removed; ${sweeps(state)}`;
+  const at = shown(state, state.left);
+  if (state.taken) return `${state.dir} is as it was but for ${at}, which is no longer the hidden folder this run made: the run moved and removed nothing there`;
+  return `${state.dir} is as it was but for the hidden folder ${at}, which could not be removed; ${sweeps(state)}`;
 }
 
 const sweeps = (state) => `a later run that ends well in ${state.dir} removes it once it is ${STALE / 60000} minutes old`;
@@ -452,14 +563,6 @@ const told = (err) => Object.assign(err, { told: true });
 
 // A folder the run has made at `at`, with its number on its disk, null where
 // there is none.
-const folderId = (at) => {
-  try {
-    const s = fs.lstatSync(at, { bigint: true });
-    return `${s.dev}:${s.ino}`;
-  } catch {
-    return null;
-  }
-};
 const madeAt = (at) => ({ at, id: folderId(at) });
 
 // The empty folders the run made, deepest first; one that holds anything
@@ -501,6 +604,7 @@ function begin(dir, inputs = []) {
     inputs: inputs.filter(Boolean),
     target: path.resolve(dir),
     work: null,
+    hidden: null,
     made: [],
     ended: false,
     removing: null,
@@ -529,9 +633,14 @@ function begin(dir, inputs = []) {
 // folder when that is there, else next to it, with the folders above it
 // that are not there yet. mkdirSync with the default mode: under a default
 // ACL the folder gets the access the out folder gives (mkdtemp's 0700 would
-// shut out the others the ACL lets in).
+// shut out the others the ACL lets in). It is held from then on, and its name
+// looked at each time the run asks for a file in it (hold()). One that is not
+// empty as it is held is not the one just made.
 function open(state) {
-  if (state.work) return state.work;
+  if (state.work) {
+    sure(state.hidden);
+    return state.work;
+  }
   const link = linked(state.dir, state.inputs);
   if (link) throw told(new Error(`Cannot write to ${state.dir}: ${link}`));
   const home = fs.existsSync(state.target) ? state.target : path.dirname(state.target);
@@ -546,15 +655,23 @@ function open(state) {
     }
     fs.mkdirSync(work);
     state.work = work;
-    fs.mkdirSync(path.join(work, ".tmp"));
+    const hidden = hold(work);
+    if (fs.readdirSync(wayIn(hidden)).length) {
+      letGo(hidden);
+      throw taken(HIDDEN);
+    }
+    state.hidden = hidden;
+    sure(hidden);
+    fs.mkdirSync(path.join(wayIn(hidden), ".tmp"));
   } catch (err) {
-    if (state.work && !remove(state.work)) state.left = state.work;
+    clearAway(state);
     state.work = null;
     unmake(state.made);
     state.made = [];
-    const why = ["ENOSPC", "EDQUOT"].includes(err.code) ? full(state, err.code) : `Cannot write to ${state.dir}: ${WHY[err.code] || err.message}`;
+    const why = ["ENOSPC", "EDQUOT"].includes(err.code) ? full(state, err.code) : `Cannot write to ${state.dir}: ${plainly(err)}`;
     throw told(new Error(`${why}${state.left ? `. ${asWas(state)}` : ""}`));
   }
+  sure(state.hidden);
   return work;
 }
 
@@ -694,29 +811,45 @@ function halfDone(target, pid) {
   return null;
 }
 
-// The moves that undo a commit cut short. A file in the out folder goes back
-// only when it is that run's, as its cues.json records it, and an earlier
-// file only to a place that is free; whatever cannot move stays where it is.
+// The moves that undo a commit cut short, between the folders held, whatever
+// has their names by then, and by those only while they are theirs. A file in
+// the out folder goes back only when it is that run's, as its cues.json records
+// it, and an earlier file only to a place that is free; whatever cannot move
+// stays where it is. Nothing moves where the hidden folder held is not one a
+// run of this user made.
 function putBack(target, work) {
-  const fresh = isFolder(work) ? cuesAt(path.join(work, "cues.json")) : null;
-  if (!fresh) return;
-  const sha = fresh.sha256 && typeof fresh.sha256 === "object" ? fresh.sha256 : {};
+  const held = [];
+  const into = (at) => {
+    held.push(hold(at));
+    return wayIn(held[held.length - 1]);
+  };
+  const move = (from, to) => {
+    held.forEach(sureOfName);
+    rename(from, to);
+  };
   try {
+    const home = into(target);
+    const hidden = into(work);
+    const fresh = cuesAt(path.join(hidden, "cues.json"));
+    if (!fresh || !held[1].own || !madeByRun(hidden)) return;
+    const sha = fresh.sha256 && typeof fresh.sha256 === "object" ? fresh.sha256 : {};
     for (const name of NAMES.filter((n) => n !== "cues.json")) {
-      const there = path.join(target, name);
+      const there = path.join(home, name);
       const s = lstat(there);
-      if (s && s.isFile() && !lstat(path.join(work, name)) && typeof sha[name] === "string" && digest(there) === sha[name]) rename(there, path.join(work, name));
+      if (s && s.isFile() && !lstat(path.join(hidden, name)) && typeof sha[name] === "string" && digest(there) === sha[name]) move(there, path.join(hidden, name));
     }
-    const old = path.join(work, ".old");
-    const names = isFolder(old) ? fs.readdirSync(old) : [];
+    const old = path.join(hidden, ".old");
+    const names = isFolder(old) ? fs.readdirSync(into(old)) : [];
     let all = true;
     for (const name of [...names.filter((n) => n !== "cues.json"), ...names.filter((n) => n === "cues.json")]) {
-      if (NAMES.includes(name) && !lstat(path.join(target, name))) rename(path.join(old, name), path.join(target, name));
+      if (NAMES.includes(name) && !lstat(path.join(home, name))) move(path.join(old, name), path.join(home, name));
       else all = false;
     }
-    if (all) remove(work);
+    if (all) remove(held[1]);
   } catch {
     // Left as far as it got; the run then refuses what is not musicfit's.
+  } finally {
+    held.forEach(letGo);
   }
 }
 
@@ -732,7 +865,7 @@ async function commit(state) {
   }
   // The earlier files, and the hidden folder with them. The run has ended
   // well by now, and nothing from here on may say otherwise.
-  remove(state.work);
+  clearAway(state);
   sweep(state.target);
   sweep(path.dirname(state.target));
 }
@@ -759,7 +892,6 @@ function settled(state, err) {
 async function place(state) {
   const { target } = state;
   open(state);
-  remove(path.join(state.work, ".tmp"));
   const at = path.join(target, LOCK);
   const started = Date.now();
   for (;;) {
@@ -826,15 +958,25 @@ function identity(at) {
 // that cannot go back waits in a folder no later run removes, and the
 // message says where each file is. Of the earlier files only those this run
 // writes again, or said it removes, are moved: a file another run has added
-// since the reports were written is no file of this run's to remove.
+// since the reports were written is no file of this run's to remove. The files
+// go between the folders held, and none moves once one of those has lost its
+// name to something else.
 function swap(state) {
-  const { target, work } = state;
-  const fresh = NAMES.filter((name) => fs.existsSync(path.join(work, name)));
-  const before = earlier(target).filter((name) => fresh.includes(name) || !state.removing || state.removing.includes(name));
+  const { hidden } = state;
+  const work = wayIn(hidden);
   const old = path.join(work, ".old");
-  fs.mkdirSync(old, { recursive: true });
+  sure(hidden);
+  fs.mkdirSync(old);
+  // Held before the earlier files are looked for, and in the order they are
+  // looked at before a move: .old last, whose own path goes by the hidden
+  // folder's name.
+  const held = [hold(state.target, state.dir), hidden, hold(old, `.old in ${HIDDEN}`)];
+  const target = wayIn(held[0]);
+  const fresh = NAMES.filter((name) => fs.existsSync(path.join(work, name)));
+  const before = earlier(state.target).filter((name) => fresh.includes(name) || !state.removing || state.removing.includes(name));
   const moved = [];
   const move = (from, to, name, fresh) => {
+    held.forEach(sure);
     try {
       rename(from, to);
     } catch (err) {
@@ -851,6 +993,8 @@ function swap(state) {
     move(path.join(work, name), path.join(target, name), name, true);
   };
   try {
+    // The files to move were looked for in these very folders.
+    held.forEach(sure);
     aside("cues.json");
     for (const name of NAMES.filter((n) => n !== "cues.json")) {
       aside(name);
@@ -863,15 +1007,21 @@ function swap(state) {
     const earlierStuck = [];
     const newStuck = [];
     for (const m of moved.reverse()) {
-      // A file that is no longer the one this run moved is not its own.
-      if (m.id === null || identity(m.to) !== m.id) continue;
+      // A file that is no longer the one this run moved is not its own. An
+      // earlier one is kept with the hidden folder.
+      if (m.id === null || identity(m.to) !== m.id) {
+        if (!m.fresh) earlierStuck.push(m.name);
+        continue;
+      }
       try {
         if (lstat(m.from)) throw new Error("its place is taken");
+        held.forEach(sureOfName);
         rename(m.to, m.from);
       } catch {
         if (!m.fresh) earlierStuck.push(m.name);
         else {
           try {
+            sureOfName(held[0]);
             fs.unlinkSync(m.to);
           } catch {
             newStuck.push(m.name);
@@ -879,21 +1029,25 @@ function swap(state) {
         }
       }
     }
-    const { held, why } = moveError(state, err);
+    const { held: busy, why } = moveError(state, err);
     if (earlierStuck.length || newStuck.length) {
       ended(state, false);
       const it = (names) => (names.length === 1 ? "it is" : "they are");
       let rest = "";
-      if (earlierStuck.length) rest += ` The earlier ${and(earlierStuck)} could not be put back: ${it(earlierStuck)} in ${path.join(keep(state, earlierStuck, newStuck), ".old")}.`;
       // Only a folder that keeps earlier files stays: with none, the hidden
       // folder goes, and the new files moved back into it.
-      else if (!remove(state.work)) state.left = state.work;
+      if (earlierStuck.length) {
+        rest += ` The earlier ${and(earlierStuck)} could not be put back: ${it(earlierStuck)} in ${keep(state, earlierStuck, newStuck)}.`;
+        letGo(hidden);
+      } else clearAway(state);
       unmake(state.made);
-      if (newStuck.length) rest += ` The new ${and(newStuck)} could not be taken out again, so in ${state.dir} ${it(newStuck)} this run's.`;
-      if (state.left) rest += ` The hidden folder ${shown(state, state.left)} could not be removed; ${sweeps(state)}.`;
+      if (newStuck.length) rest += ` The new ${and(newStuck)} could not be taken out again, so in ${still(held[0]) ? "" : "the folder that was at "}${state.dir} ${it(newStuck)} this run's.`;
+      if (state.left && !state.taken) rest += ` The hidden folder ${shown(state, state.left)} could not be removed; ${sweeps(state)}.`;
       throw told(new Error(`Could not put the new files in ${state.dir}: ${why}.${rest}`));
     }
-    throw failed(why, held ? "close the file and run again" : null);
+    throw failed(why, busy ? "close the file and run again" : null);
+  } finally {
+    for (const one of held) if (one !== hidden) letGo(one);
   }
   ended(state, true);
 }
@@ -901,7 +1055,8 @@ function swap(state) {
 // The hidden folder of a commit that could not put every earlier file
 // back, under a name that is not hidden, with a note of what is in it and
 // where each file belongs. The note also tells sweep() to leave the folder
-// alone when it could not be renamed.
+// alone when it could not be renamed. Returns where the files are, in words
+// where something else has that folder's name.
 const KEPT = "musicfit-kept.txt";
 
 // No file's path is longer, in bytes: Linux's bound of 4096 counts the NUL
@@ -966,13 +1121,17 @@ function pastDisk(target, room = 0) {
 }
 
 function keep(state, earlierStuck, newStuck) {
+  const { work, hidden } = state;
+  const way = wayIn(hidden);
+  const away = `.old in the hidden folder this run made, which is no longer at ${shown(state, work)}`;
   // Only the earlier files are kept: the new ones moved back go.
   try {
-    for (const entry of fs.readdirSync(state.work)) if (entry !== ".old") remove(path.join(state.work, entry));
+    empty(hidden, ".old");
   } catch {
     // Kept along with them.
   }
-  const note = path.join(state.work, KEPT);
+  if (way === work && !still(hidden)) return away;
+  const note = path.join(way, KEPT);
   // The folder on one line, each character of its name that would act on a
   // terminal as ?, as a person may cat the note (see oneLine in report.js).
   const dir = oneLine(state.dir);
@@ -983,7 +1142,7 @@ function keep(state, earlierStuck, newStuck) {
     `Move the earlier files back into ${dir}, then remove this folder. musicfit leaves it alone.`,
   ];
   try {
-    fs.writeFileSync(note, lines.join("\n") + "\n");
+    fs.writeFileSync(note, lines.join("\n") + "\n", NEW);
   } catch {
     // A full disk: the note is there even when its words are not.
     try {
@@ -992,13 +1151,17 @@ function keep(state, earlierStuck, newStuck) {
       // Nothing more can be done here.
     }
   }
-  const to = path.join(path.dirname(state.work), path.basename(state.work).replace(/^\.musicfit-part-/, "musicfit-kept-"));
+  if (!still(hidden)) return away;
+  const to = path.join(path.dirname(work), path.basename(work).replace(/^\.musicfit-part-/, "musicfit-kept-"));
   try {
-    rename(state.work, to);
-    return to;
+    rename(work, to);
+    if (still({ at: to, id: hidden.id })) return path.join(to, ".old");
+    // What took its name since the look gets it back.
+    rename(to, work);
   } catch {
-    return state.work;
+    // It keeps the name it has.
   }
+  return still(hidden) ? path.join(work, ".old") : away;
 }
 
 // A full disk, in plain words. Where an earlier run's files are, they took
@@ -1012,12 +1175,18 @@ function full(state, code) {
 // them away: a full disk in plain words, a file by the name it would have
 // in the out folder, not in the hidden folder, which goes with the run, and
 // that hidden folder when it could not be removed. A message commit() wrote
-// is given as it is.
+// is given as it is. What was there before the run wrote its own file, behind
+// the name of its hidden folder or in it, is told so, as no file of the out
+// folder's is meant.
 function explain(state, err) {
   if (err.told) return err;
   const code = ["ENOSPC", "EDQUOT"].includes(err.code) ? err.code : fullDisk(err.said);
+  const inside = Boolean(state.work) && [err.path, err.said].some((text) => String(text).includes(state.work + path.sep));
+  const there = err.code === "EEXIST" || / already exists\. Exiting\.$/m.test(ownLines(err.said || ""));
   let said = err;
   if (code) said = new Error(full(state, code));
+  else if (err.code === "TAKEN") said = new Error(`Cannot write to ${state.dir}: ${err.message}`);
+  else if (inside && (state.taken || there)) said = new Error(`Cannot write to ${state.dir}: ${state.taken ? taken(HIDDEN).message : "a file that is not this run's came to its hidden folder"}`);
   else if (state.work && WHY[err.code] && typeof err.path === "string" && err.path.startsWith(state.work + path.sep)) said = new Error(`Cannot write to ${state.dir}: ${WHY[err.code]}`);
   else if (state.work) {
     const swapped = (text) => text.split(path.join(state.work, ".tmp") + path.sep).join(state.dir + path.sep).split(state.work + path.sep).join(state.dir + path.sep);
@@ -1047,7 +1216,7 @@ function fullDisk(said) {
 function abort(state) {
   if (!state.ended) {
     ended(state, false);
-    if (state.work && !remove(state.work)) state.left = state.work;
+    clearAway(state);
     unmake(state.made);
   }
   return state.left || null;
@@ -1099,6 +1268,17 @@ function touched(folder) {
 // run in its own out folder knows where they belong (takeOver()).
 const cutShort = (work) => isFolder(path.join(work, ".old")) && Boolean(lstat(path.join(work, "cues.json")));
 
+// Whether a folder holds what a run makes in its hidden folder and nothing
+// else, .tmp or .old among it: .tmp is there from first to last, and up to
+// musicfit 0.3.3 it went before .old came. Another folder of the user's that
+// was given such a name does not, nor does an earlier run's out folder. macOS
+// keeps what a disk has no place for in a file beside the one it is of, named
+// with ._ first.
+function madeByRun(work) {
+  const names = fs.readdirSync(work).filter((name) => !name.startsWith("._"));
+  return names.every((name) => [...NAMES, ".tmp", ".old"].includes(name)) && (!names.length || names.includes(".tmp") || names.includes(".old"));
+}
+
 // Removes the hidden folders of runs killed outright: their process is
 // gone and nothing in them has changed for STALE. Nothing in one is put
 // back: the run that ends well here has made the folder what it should be.
@@ -1106,7 +1286,8 @@ const cutShort = (work) => isFolder(path.join(work, ".old")) && Boolean(lstat(pa
 // one cut short while it moved its files in, which this run may not be the
 // one to put back. A folder this user may not look into stays too: a run
 // that has ended well does not fail over another run's leftovers. So does
-// another user's, as its name and its files are all that say what it is.
+// another user's, as its name and its files are all that say what it is, and
+// one that holds anything a run does not make.
 function sweep(folder) {
   let entries = [];
   try {
@@ -1118,13 +1299,18 @@ function sweep(folder) {
     const m = PART.exec(entry.name);
     if (!m || !entry.isDirectory()) continue;
     const at = path.join(folder, entry.name);
+    let hidden = null;
     try {
-      if (!mine(fs.lstatSync(at)) || running(Number(m[1])) || Date.now() - touched(at) < STALE || lstat(path.join(at, KEPT)) || cutShort(at)) continue;
-      remove(at);
+      hidden = hold(at);
+      const way = wayIn(hidden);
+      if (!hidden.own || running(Number(m[1])) || Date.now() - touched(at) < STALE || lstat(path.join(way, KEPT)) || cutShort(way) || !madeByRun(way)) continue;
+      remove(hidden);
     } catch {
       // Left where it is.
+    } finally {
+      if (hidden) letGo(hidden);
     }
   }
 }
 
-module.exports = { OUTPUTS, NAMES, LOCK, PATH_MOST, NAME_MOST, ROOM, OUT_MOST, pastDisk, writable, claim, begin, stopAll, sweep, earlier, listed, sameFile, cuesAt, record, rename };
+module.exports = { OUTPUTS, NAMES, LOCK, PATH_MOST, NAME_MOST, ROOM, OUT_MOST, pastDisk, writable, claim, begin, stopAll, sweep, earlier, listed, sameFile, cuesAt, record, rename, NEW };
