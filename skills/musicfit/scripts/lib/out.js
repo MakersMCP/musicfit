@@ -74,6 +74,9 @@ const named = (dir, folder) => (folder === path.resolve(dir) ? "it" : path.isAbs
 // makes, moves or removes something in that folder or around it: it says why
 // musicfit writes nothing there, over a link or as the folder is no longer the
 // one it was, in the words that follow the folder's name in a refusal, or null.
+// Until the run has made its hidden folder it is asked with `made` false: a
+// folder above the out folder that another run made for its own, and took away
+// again as it failed, is then made anew.
 const wayTo = (dir, files = []) => holdWay(dir, { kit: "musicfit", files: files.filter(Boolean), homeOf });
 
 // Whether the folder to write to can be made, checked before any work so a
@@ -86,7 +89,7 @@ const wayTo = (dir, files = []) => holdWay(dir, { kit: "musicfit", files: files.
 // where it is not the one it was as the run began (`way`, see wayTo()). A name
 // too long for its disk is refused before this (pastDisk()).
 function writable(dir, way = wayTo(dir)) {
-  const wrong = way.wrong();
+  const wrong = way.wrong({ made: false });
   if (wrong) throw new Error(`Cannot write to ${dir}: ${wrong}`);
   let at = path.resolve(dir);
   while (!fs.existsSync(at)) {
@@ -341,12 +344,13 @@ const and = (names) => (names.length === 1 ? names[0] : `${names.slice(0, -1).jo
 // name is no lock a run made, and place() says so. What came to the folder's
 // place, or to its way, since the run began, a link or another folder, is not
 // gone through: what a killed run left there is another folder's (`way`).
-async function commitDone(dir, way) {
+// `made` says that this run has made its hidden folder (wayTo()).
+async function commitDone(dir, way, made = false) {
   const target = path.resolve(dir);
   const at = path.join(target, LOCK);
   const started = Date.now();
   for (;;) {
-    const wrong = way.wrong();
+    const wrong = way.wrong({ made });
     if (wrong) throw new Error(`Cannot write to ${dir}: ${wrong}`);
     const left = undoKilled(target, way);
     if (left) throw new Error(`Cannot write to ${dir}: ${halfDoneBy(dir, left)}, or give another --out`);
@@ -696,7 +700,7 @@ function begin(dir, inputs = []) {
     file: (name) => path.join(open(state), name),
     scratch: (name) => path.join(room(state), name),
     removes: async (writes) => {
-      await commitDone(state.dir, state.way);
+      await commitDone(state.dir, state.way, Boolean(state.work));
       return (state.removing = earlier(state.target).filter((name) => !writes.includes(name)));
     },
     commit: () => commit(state),
@@ -728,7 +732,7 @@ function open(state) {
     sure(state.hidden);
     return state.work;
   }
-  const wrong = state.way.wrong();
+  const wrong = state.way.wrong({ made: false });
   if (wrong) throw told(new Error(`Cannot write to ${state.dir}: ${wrong}`));
   const home = fs.existsSync(state.target) ? state.target : path.dirname(state.target);
   const missing = [];

@@ -2467,6 +2467,31 @@ test("a run that does not end well removes the empty folders it made and none th
   assert.ok(!fs.existsSync(path.join(root, "c")), "a folder the run made stays");
 });
 
+// A run that wrote below the same new folder, and failed, takes that folder away
+// again. One that has made nothing there yet makes it anew; one that has its
+// hidden folder there has lost that.
+test("a folder above the out folder that another run made and took away again is made anew, until the run has its hidden folder there", async () => {
+  const root = path.join(dir, "made-by-another");
+  for (const asked of [false, true]) {
+    fs.mkdirSync(path.join(root, "new"), { recursive: true });
+    const run = out.begin(path.join(root, "new", "fit"));
+    fs.rmdirSync(path.join(root, "new"));
+    if (asked) assert.deepEqual(await run.removes(WRITES), []);
+    for (const name of WRITES) fs.writeFileSync(run.file(name), `new ${name}\n`);
+    await run.commit();
+    assert.deepEqual(fs.readdirSync(path.join(root, "new", "fit")).sort(), [...WRITES].sort());
+    fs.rmSync(root, { recursive: true });
+  }
+  const folder = path.join(root, "new", "fit");
+  fs.mkdirSync(path.join(root, "new"), { recursive: true });
+  const late = out.begin(folder);
+  fs.writeFileSync(late.file("fitted.wav"), "new\n");
+  fs.renameSync(path.join(root, "new"), path.join(root, "was"));
+  await assert.rejects(late.removes(WRITES), { message: `Cannot write to ${folder}: ${path.join(root, "new")} was moved or removed while the run worked` });
+  late.abort();
+  assert.deepEqual(fs.readdirSync(root), ["was"]);
+});
+
 test("a stop while a run waits for another run in that folder is said, and the folder stays as it was", posix, async () => {
   const film = path.join(dir, "waits-film.mp4");
   const made = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-c:v", "mpeg4", film], { encoding: "utf8" });
