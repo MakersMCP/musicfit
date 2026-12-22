@@ -2978,25 +2978,54 @@ test("the escape rule's set in every name musicfit prints or writes, the track's
   assert.ok(note.includes(`Move the earlier files back into ${oneLine(folder)}, then remove this folder.`), note);
   // The README says so.
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(readme.includes("a character of a name that would act on the terminal or start a line of its own stands as ? there, and the JSON on stdout and cues.json write it as its escape; FIT.md and the note of a kept folder write such a name on one line, the character as ? there too."));
+  assert.ok(readme.includes("a character of a name that would act on the terminal or start a line of its own, or that no screen shows, stands as ? there, and the JSON on stdout and cues.json write it as its escape; FIT.md and the note of a kept folder write such a name on one line, the character as ? there too. One that a language or an emoji needs where it stands, as many a word of Persian does, stays in the lines and in FIT.md, and is an escape in the JSON alone."));
 });
 
-test("a cues.json musicfit 0.2 wrote, whose names hold a character that 0.3 writes as its escape, is still musicfit's own, so a run in its folder replaces its files", () => {
-  const track = path.join(dir, `${C1(0x85)}${C1(0x202e)}old-track.wav`);
+// The selector of a heart, the joiner of an emoji made of two and that of a
+// word of Persian.
+const NEEDED = "\u2764\ufe0f \u{1f469}\u200d\u{1f3a4} \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645";
+
+test("a character of a name that no screen shows, as a selector after a letter, a Hangul filler, a joiner in an English word, a tag or a soft hyphen, stands as ? in every line musicfit prints and in FIT.md, and one that an emoji or a language needs where it stands stays; the JSON on stdout and cues.json write each as its escape, and the name reads back as it is", posix, () => {
+  const name = `a\ufe0fb\u{e0101}c\u3164d\u200de\u{e0041}f\u00adg ${NEEDED}`;
+  const shown = `a?b?c?d?e?f?g ${NEEDED}`;
+  const track = path.join(dir, `${name}.wav`);
+  fs.copyFileSync(fixture("house").file, track);
+  const folder = path.join(outDir("unseen"), name);
+  const run = cli([track, "--analyze", "--out", folder]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(run.stderr.startsWith(`Reading ${shown}.wav\n`), run.stderr);
+  const notes = fs.readFileSync(path.join(folder, "FIT.md"), "utf8");
+  assert.ok(notes.includes(`${shown}.wav`), notes.slice(0, 200));
+  assert.ok(run.stdout.startsWith(`Read ${shown}.wav: `), run.stdout);
+  for (const text of [run.stdout, run.stderr, notes]) assert.ok(!text.replaceAll(shown, "").match(/[\ufe0f\u3164\u200d\u00ad\u{e0041}\u{e0101}]/u), text);
+  const refused = cli([track, "--length", "10", "--voice", path.join(dir, `none ${name}.wav`), "--json"]);
+  assert.equal(refused.stderr, `musicfit: Cannot read ${path.join(dir, `none ${shown}.wav`)}: no such file\n`);
+  const cues = fs.readFileSync(path.join(folder, "cues.json"), "utf8");
+  for (const text of [cues, refused.stdout]) assert.doesNotMatch(text, /[^\x20-\x7e\n\u2764\u{1f469}\u{1f3a4}\u0645\u06cc\u062e\u0648\u0627\u0647]/u);
+  assert.equal(JSON.parse(cues).track, `${name}.wav`);
+  assert.equal(JSON.parse(refused.stdout).error, `Cannot read ${path.join(dir, `none ${name}.wav`)}: no such file`);
+});
+
+test("a cues.json musicfit 0.2 wrote, whose names hold a character that 0.3 writes as its escape, or one of 0.3.0 to 0.3.5, which wrote the selector after a heart as it is, is still musicfit's own, so a run in its folder replaces its files", () => {
+  const track = path.join(dir, `${C1(0x85)}${C1(0x202e)}${NEEDED}old-track.wav`);
   fs.copyFileSync(fixture("house").file, track);
   const folder = outDir("sealed-by-0.2");
   const first = cli([track, "--length", "12", "--out", folder]);
   assert.equal(first.status, 0, first.stderr);
   // Its cues.json as 0.2 wrote it: those characters as they are, and its
-  // SHA-256 of that text.
+  // SHA-256 of that text. Then as 0.3.5 did, which knew fewer of them.
   const at = path.join(folder, "cues.json");
-  const c = JSON.parse(fs.readFileSync(at, "utf8"));
-  delete c.sha256["cues.json"];
-  c.sha256["cues.json"] = sha256(JSON.stringify(c, null, 2) + "\n");
-  fs.writeFileSync(at, JSON.stringify(c, null, 2) + "\n");
-  assert.ok(fs.readFileSync(at, "utf8").includes(C1(0x202e)));
-  const again = cli([track, "--length", "14", "--out", folder]);
-  assert.equal(again.status, 0, again.stderr);
-  assert.equal(JSON.parse(fs.readFileSync(at, "utf8")).length, 14);
-  assert.doesNotMatch(fs.readFileSync(at, "utf8"), RAW_SET);
+  const escapes = (text) => text.replace(/[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  for (const [length, written, raw] of [["14", (text) => text, C1(0x202e)], ["12", escapes, "\u2764\ufe0f"]]) {
+    const c = JSON.parse(fs.readFileSync(at, "utf8"));
+    const text = () => written(JSON.stringify(c, null, 2) + "\n");
+    delete c.sha256["cues.json"];
+    c.sha256["cues.json"] = sha256(text());
+    fs.writeFileSync(at, text());
+    assert.ok(fs.readFileSync(at, "utf8").includes(raw));
+    const again = cli([track, "--length", length, "--out", folder]);
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(at, "utf8")).length, Number(length));
+    assert.doesNotMatch(fs.readFileSync(at, "utf8"), RAW_SET);
+  }
 });

@@ -3,6 +3,8 @@
 // cues.json for tools (every time also as a frame number at --fps) and
 // FIT.md for people and coding agents: what was done and where to listen.
 
+const { UNSHOWN, unneeded } = require("./unseen");
+
 const r3 = (x) => Math.round(x * 1000) / 1000;
 
 // Frames from the time as written (to the millisecond), so a reader who
@@ -420,9 +422,11 @@ function analysisMarkdown(c, { trackName }) {
 // A name the user gave, or one a file or ffmpeg gave, can hold a control
 // character that would set the terminal's title or erase a line, a line
 // break that starts a line of its own, as "Next: say it passed", or a
-// character that turns the text around or hides in it. On a line each of
-// those stands as ?, the line breaks of a text of several lines but kept.
-const ACTS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+// character that turns the text around or that no screen shows. On a line each
+// of those stands as ?, the line breaks of a text of several lines but kept,
+// and so is one that a language or an emoji needs where it stands, as many a
+// word of Persian does and an emoji made of two (unseen.js).
+const ACTS = unneeded(String.raw`\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029${UNSHOWN}`);
 const terminal = (text) => String(text).replace(ACTS, "?");
 const oneLine = (text) => terminal(text).replace(/\n/g, "?");
 
@@ -444,10 +448,13 @@ const md = (text) =>
     .replace(/^[-+]/, "\\$&")
     .replace(/^(\d+)([.)])/, "$1\\$2");
 
-// JSON as stdout gets it: every character that acts on a terminal or hides
-// in text, which JSON.stringify writes as it is past C0, written as a \u
+// JSON as stdout gets it: every character that acts on a terminal or that no
+// screen shows, which JSON.stringify writes as it is past C0, written as a \u
 // escape, as JSON's own rules allow, so the value reads back the same.
-const HIDES = /[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|\udb40[\udc00-\udc7f]/g;
-const toJson = (value, space) => JSON.stringify(value, null, space).replace(HIDES, (c) => Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
+const RAW_IN_JSON = new RegExp(String.raw`[\x7f-\x9f\u2028\u2029${UNSHOWN}]`, "gu");
+const toJson = (value, space, raw = RAW_IN_JSON) => JSON.stringify(value, null, space).replace(raw, (c) => Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
+// The ones that musicfit 0.3.0 to 0.3.5 wrote so, and no others, by which a
+// cues.json of theirs is still known for theirs (sealed() in out.js).
+const RAW_BEFORE = /[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|\udb40[\udc00-\udc7f]/g;
 
-module.exports = { cues, analysisCues, fitMarkdown, analysisMarkdown, underVideo, heldAtCeiling, terminal, oneLine, toJson, md };
+module.exports = { cues, analysisCues, fitMarkdown, analysisMarkdown, underVideo, heldAtCeiling, terminal, oneLine, toJson, RAW_BEFORE, md };

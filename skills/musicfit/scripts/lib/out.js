@@ -16,7 +16,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { oneLine, toJson } = require("./report");
+const { oneLine, toJson, RAW_BEFORE } = require("./report");
 const { cut } = require("./params");
 const { allAsGiven, quoted, stopChildren } = require("./audio");
 const { ownLines } = require("./unread");
@@ -240,23 +240,24 @@ function earlier(dir) {
 const hash = (text) => crypto.createHash("sha256").update(text).digest("hex");
 
 // cues.json as musicfit writes it: each character of a name or a warning
-// that acts on a terminal or hides in text written as its escape (see
+// that acts on a terminal or that no screen shows written as its escape (see
 // toJson in report.js), as a person may cat the file and an assistant
 // reads it, and JSON.stringify writes DEL, the C1 controls and the
 // characters that turn text around as they are.
-const cuesText = (c) => toJson(c, 2) + "\n";
+const cuesText = (c, raw) => toJson(c, 2, raw) + "\n";
 
 // Whether a cues.json is as musicfit wrote it: its SHA-256 is of the text
 // it had before that entry was added, which reading it and writing it again
 // gives back, whatever line ends it has now. musicfit 0.2 wrote the
-// characters toJson escapes as they are, so a cues.json of 0.2 whose names
-// hold one is its own by that text.
+// characters toJson escapes as they are, and 0.3.0 to 0.3.5 some of them, as
+// the selector that stands after a heart (RAW_BEFORE), so a cues.json of theirs
+// whose names hold one is its own by that text.
 function sealed(c) {
   const own = c.sha256["cues.json"];
   if (typeof own !== "string") return false;
   const copy = JSON.parse(JSON.stringify(c));
   delete copy.sha256["cues.json"];
-  return hash(cuesText(copy)) === own || hash(JSON.stringify(copy, null, 2) + "\n") === own;
+  return [cuesText(copy), cuesText(copy, RAW_BEFORE), JSON.stringify(copy, null, 2) + "\n"].some((text) => hash(text) === own);
 }
 
 // A file's SHA-256, read a block at a time without following a link or

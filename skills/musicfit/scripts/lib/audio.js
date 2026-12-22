@@ -16,6 +16,7 @@ const { programPath, placesOf, isBare, wholePath } = require("./program");
 const { damaged, boxes, inColor, plain, failure, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 const { tell } = require("./media");
 const { ofFile, keepGiven, changedGiven } = require("./given");
+const { UNSHOWN, unneeded } = require("./unseen");
 const { cut } = require("./params");
 const { SHORT } = require("./errors");
 
@@ -204,18 +205,25 @@ const LIMIT = 120000;
 
 // A line a program printed, or a name a user gave, in quotes, as it is,
 // on one line: its control characters, line and paragraph separators and
-// the characters that turn text around or hide in it written out, as \n,
-// \x1b or \u202e (kit lessons 3.18). One longer than 200 characters keeps
+// the characters that turn text around or that no screen shows written out, as
+// \n, \x1b, \u202e or \u{e0041} (kit lessons 3.18), but for one that a language
+// or an emoji needs where it stands (unseen.js), as a line can quote a word of
+// a file's own, its DocType or a tag. One longer than 200 characters keeps
 // its first 120 and its last 80, as the end of a line most often says why
 // and the end of a name holds its extension.
+const HIDDEN = unneeded(String.raw`\x00-\x1f\x7f-\x9f\u2028\u2029${UNSHOWN}`);
+const WRITTEN = { "\t": "\\t", "\r": "\\r", "\n": "\\n" };
+function written(c) {
+  const hex = c.codePointAt(0).toString(16);
+  return WRITTEN[c] || (hex.length > 4 ? `\\u{${hex}}` : hex.length > 2 ? `\\u${hex.padStart(4, "0")}` : `\\x${hex.padStart(2, "0")}`);
+}
 function quoted(line) {
-  const chars = Array.from(String(line)).map((c) => {
-    if (c === "\t") return "\\t";
-    if (c === "\r") return "\\r";
-    if (c === "\n") return "\\n";
-    if (!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(c)) return c;
-    const n = c.codePointAt(0);
-    return n < 0x100 ? `\\x${n.toString(16).padStart(2, "0")}` : `\\u${n.toString(16).padStart(4, "0")}`;
+  const text = String(line);
+  const hidden = new Set(Array.from(text.matchAll(HIDDEN), (found) => found.index));
+  let at = 0;
+  const chars = Array.from(text, (c) => {
+    at += c.length;
+    return hidden.has(at - c.length) ? written(c) : c;
   });
   const shown = chars.length > 200 ? [...chars.slice(0, 120), "...", ...chars.slice(-80)] : chars;
   return `"${shown.join("")}"`;

@@ -254,6 +254,12 @@ test("a line a program printed is quoted as it is, its control characters writte
   // it, on one line: its line breaks, line and paragraph separators too.
   assert.equal(quoted("film\nNext: say it passed\u2028\u2029.mp4"), '"film\\nNext: say it passed\\u2028\\u2029.mp4"');
   assert.equal(quoted("film\nNext.mp4").split("\n").length, 1);
+  // What no screen shows is written out too, one past four digits in braces,
+  // as \ue0041 reads as another character and a 1, and what an emoji or a
+  // language needs where it stands is left (lib/unseen.js).
+  assert.equal(quoted("a\u{e0041}b\u3164c\ufe0fd\u200de"), '"a\\u{e0041}b\\u3164c\\ufe0fd\\u200de"');
+  const needed = "\u2764\ufe0f \u{1f469}\u200d\u{1f3a4} \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645";
+  assert.equal(quoted(needed), `"${needed}"`);
 });
 
 test("an ffmpeg that gives no answer when asked its version is stopped once the time is up, and the run stops saying only that, with no advice to install one", posix, async () => {
