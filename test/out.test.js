@@ -17,6 +17,7 @@ const { fit } = require("../skills/musicfit/scripts/lib/fit");
 // A note as FIT.md writes it: on one line, its Markdown escaped, as a
 // folder's path can hold a character Markdown reads.
 const { md, oneLine } = require("../skills/musicfit/scripts/lib/report");
+const { READS } = require("../skills/musicfit/scripts/lib/media");
 
 const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
 const FIXTURES = path.join(__dirname, "fixtures");
@@ -905,17 +906,172 @@ test("a lock that names no process and was made a while ago is taken over at onc
   assert.deepEqual(fs.readdirSync(folder).sort(), ["FIT.md", "cues.json", "fitted.wav", "seams.png"]);
 });
 
-test("an out folder that is a link to a folder that is not there, or is below one, is refused before any work", posix, () => {
+const LINK = "it is a link, and musicfit writes to no folder through one: give the folder itself as --out";
+
+test("an out folder below a link to a folder that is not there is refused before any work", posix, () => {
   const { file } = fixture("house");
   const link = path.join(dir, "link-to-nowhere");
   fs.symlinkSync(path.join(dir, "no-such-folder"), link);
-  for (const [at, message] of [[link, `it is a link to ${quote(path.join(dir, "no-such-folder"))}, which is not there`], [path.join(link, "fit"), `${quote(link)} is a link to ${quote(path.join(dir, "no-such-folder"))}, which is not there`]]) {
+  for (const [at, message] of [[link, LINK], [path.join(link, "fit"), `${link} is a link to ${path.join(dir, "no-such-folder")}, which is not there`]]) {
     const run = cli([file, "--length", "12", "--out", at]);
     assert.equal(run.status, 1, run.stderr);
-    assert.match(run.stderr, new RegExp(`^musicfit: Cannot write to ${quote(at)}: ${message}\n$`));
+    assert.equal(run.stderr, `musicfit: Cannot write to ${at}: ${message}\n`);
     assert.ok(!fs.existsSync(path.join(dir, "no-such-folder")));
   }
   assert.deepEqual(fs.readdirSync(dir).filter((e) => e.startsWith(".musicfit-")), []);
+});
+
+test("a link never leads a run's files, or its removal of the earlier ones, elsewhere: an --out that is a link is refused before any work wherever it leads, and so is one below a link in the folder the run was started in that leads out of it, as a project or an archive can bring; a link that stays in that folder, one of the user's on the way to it and one that folder is reached by are gone through", posix, () => {
+  const { file } = fixture("house");
+  const root = path.join(dir, "links");
+  const project = path.join(root, "project");
+  const elsewhere = path.join(root, "elsewhere");
+  // An earlier fit elsewhere, whose files a run there replaces.
+  fs.mkdirSync(path.join(project, "real"), { recursive: true });
+  fs.cpSync(goodFit("links-earlier"), path.join(elsewhere, "fit"), { recursive: true });
+  const before = snapshot(elsewhere);
+  fs.symlinkSync(path.join(elsewhere, "fit"), path.join(project, "fit"));
+  fs.symlinkSync("../elsewhere", path.join(project, "out"));
+  fs.symlinkSync("real", path.join(project, "inside"));
+  const from = (cwd, at) => spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--out", at], { cwd, encoding: "utf8" });
+  const out = "a link that leads out of the folder musicfit runs in: give the folder itself as --out";
+  for (const [cwd, at, why] of [
+    [project, "fit", LINK],
+    [project, "fit/", LINK],
+    [root, path.join(project, "fit"), LINK],
+    [project, "inside", LINK],
+    [project, "out/fit", `out, on its way, is ${out}`],
+    [project, "out/new/fit", `out, on its way, is ${out}`],
+    [project, path.join(project, "out", "fit"), `${path.join(project, "out")}, on its way, is ${out}`],
+  ]) {
+    const run = from(cwd, at);
+    assert.equal(run.status, 1, `${at}: ${run.stderr}`);
+    assert.equal(run.stderr, `musicfit: Cannot write to ${at}: ${why}\n`);
+    assert.deepEqual(snapshot(elsewhere), before, at);
+  }
+  assert.deepEqual(fs.readdirSync(project).sort(), ["fit", "inside", "out", "real"]);
+  // The start folder named through a link of the user's: the link in it
+  // still leads out of it.
+  fs.symlinkSync("project", path.join(root, "alias"));
+  const named = from(project, path.join(root, "alias", "out", "fit"));
+  assert.equal(named.stderr, `musicfit: Cannot write to ${path.join(root, "alias", "out", "fit")}: ${path.join(root, "alias", "out")}, on its way, is ${out}\n`);
+  assert.deepEqual(snapshot(elsewhere), before);
+  for (const [cwd, at, made] of [
+    [project, "inside/fit", path.join(project, "real", "fit")],
+    [path.join(root, "alias"), "own", path.join(project, "own")],
+    [dir, path.join(root, "alias", "third"), path.join(project, "third")],
+  ]) {
+    const run = from(cwd, at);
+    assert.equal(run.status, 0, `${at}: ${run.stderr}`);
+    assert.deepEqual(Object.keys(snapshot(made)).sort(), ["FIT.md", "cues.json", "fitted.wav", "seams.png"]);
+  }
+});
+
+test("a link put at the out folder's name while the run works is not gone through: a run that has written nothing says so before it does, and one that has puts no file in place", posix, async () => {
+  const folder = outDir("became-a-link");
+  const elsewhere = goodFit("became-a-link-elsewhere");
+  const before = snapshot(elsewhere);
+  const early = out.begin(folder);
+  fs.symlinkSync(elsewhere, folder);
+  assert.throws(() => early.file("fitted.wav"), { message: `Cannot write to ${folder}: ${LINK}` });
+  early.abort();
+  fs.unlinkSync(folder);
+  const late = out.begin(folder);
+  for (const name of ["fitted.wav", "cues.json", "seams.png", "FIT.md"]) fs.writeFileSync(late.file(name), `new ${name}\n`);
+  fs.symlinkSync(elsewhere, folder);
+  await assert.rejects(late.commit(), { message: `Could not put the new files in ${folder}: ${LINK}. ${folder} is as it was.` });
+  assert.deepEqual(snapshot(elsewhere), before);
+  assert.deepEqual(fs.readdirSync(dir).filter((e) => e.startsWith(".musicfit-")), []);
+});
+
+// Runs `body` with each path that `whose` gives a user for, by its number,
+// as that user's, as the system would say of a file another user put in a
+// folder they may write in too. This user cannot make one.
+async function ownedBy(whose, body) {
+  const real = { lstatSync: fs.lstatSync, statSync: fs.statSync };
+  for (const name of Object.keys(real)) {
+    fs[name] = (at, ...rest) => {
+      const s = real[name](at, ...rest);
+      const uid = s && whose(path.resolve(String(at)));
+      return uid === undefined || !s ? s : Object.assign(s, { uid: typeof s.uid === "bigint" ? BigInt(uid) : uid });
+    };
+  }
+  try {
+    return await body();
+  } finally {
+    Object.assign(fs, real);
+  }
+}
+const users = { skip: process.platform === "win32" ? "Windows names no user of a file" : false };
+const ANOTHER = 54321;
+const WRITES = ["fitted.wav", "cues.json", "seams.png", "FIT.md"];
+
+test("a link another user put on the way to the out folder is not gone through, where that user may write and the folder is not theirs", users, async () => {
+  const root = path.join(dir, "shared-way");
+  const real = path.join(dir, "shared-way-real");
+  fs.mkdirSync(root);
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, path.join(root, "way"));
+  const at = path.join(root, "way", "fit");
+  const link = path.join(fs.realpathSync(dir), "shared-way", "way");
+  await ownedBy((file) => (file === path.join(root, "way") ? ANOTHER : undefined), () => {
+    assert.throws(() => out.writable(at), { message: `Cannot write to ${at}: ${path.join(root, "way")}, on its way, is a link another user made: give the folder itself as --out` });
+  });
+  // Theirs in a folder of theirs, which the user named, and the system's.
+  await ownedBy((file) => ([path.join(root, "way"), link, root, path.dirname(link)].includes(file) ? ANOTHER : undefined), () => out.writable(at));
+  await ownedBy((file) => (file === path.join(root, "way") ? 0 : undefined), () => out.writable(at));
+  out.writable(at);
+});
+
+test("a cues.json another user put in the folder vouches for no file there, nor does this user's for another's: a run is refused before any work, and the files stay; one the folder's own user put there, as a service that lays out an earlier run's folder does, or the system's, vouches for the files of the same user", users, async () => {
+  const folder = goodFit("shared-cues");
+  const before = snapshot(folder);
+  const cues = path.join(folder, "cues.json");
+  await ownedBy((at) => (at === cues ? ANOTHER : undefined), async () => {
+    assert.deepEqual(out.earlier(folder), []);
+    await assert.rejects(out.claim(folder, WRITES), {
+      message: `The cues.json in ${folder} belongs to another user, so this run does not take fitted.wav, cues.json, seams.png and FIT.md there for an earlier run's, and it would replace them: move them, or give another --out`,
+    });
+  });
+  await ownedBy((at) => (at === path.join(folder, "fitted.wav") ? ANOTHER : undefined), async () => {
+    assert.ok(!out.earlier(folder).includes("fitted.wav"));
+    await assert.rejects(out.claim(folder, WRITES), { message: `${path.join(folder, "fitted.wav")} is not the fitted.wav musicfit wrote there, and this run would replace it: move it, or give another --out` });
+  });
+  // The folder and all in it another user's, and all in it the system's.
+  for (const whose of [(at) => (at === folder || at.startsWith(folder + path.sep) ? ANOTHER : undefined), (at) => (at.startsWith(folder + path.sep) ? 0 : undefined)]) {
+    await ownedBy(whose, async () => {
+      assert.deepEqual(out.earlier(folder).sort(), ["FIT.md", "cues.json", "fitted.wav", "mix.wav", "seams.png"]);
+      await out.claim(folder, WRITES);
+    });
+  }
+  assert.deepEqual(snapshot(folder), before);
+});
+
+test("the hidden folder of another user's run is neither put back nor swept: a half done commit another user left, or made up, moves no file of theirs in and none of this user's out, and the run says whose it is", users, async () => {
+  const folder = goodFit("shared-half-done");
+  const work = await cutShort(folder);
+  const before = snapshot(folder);
+  const theirs = (at) => (at === work ? ANOTHER : undefined);
+  const said = `a musicfit run of another user was killed there while it put its files in place, which that user's next run there puts right. Where nothing of that run is to be kept, remove ${path.join(folder, out.LOCK)} and ${work}`;
+  await ownedBy(theirs, async () => {
+    await assert.rejects(out.claim(folder, WRITES), { message: `Cannot write to ${folder}: ${said}, or give another --out` });
+    const late = out.begin(folder);
+    for (const name of WRITES) fs.writeFileSync(late.file(name), `new ${name}\n`);
+    await assert.rejects(late.commit(), { message: `Could not put the new files in ${folder}: ${said}. ${folder} is as it was.` });
+  });
+  assert.deepEqual(snapshot(folder), before);
+  // This user's own is put back by the next run, as before.
+  await out.claim(folder, WRITES);
+  assert.ok(!fs.existsSync(work));
+  // A dead run's hidden folder, old enough to go: this user's goes.
+  const old = path.join(folder, `.musicfit-part-${deadPid()}-0badc0de`);
+  fs.mkdirSync(old);
+  const then = new Date(Date.now() - 60 * 60 * 1000);
+  fs.utimesSync(old, then, then);
+  await ownedBy((at) => (at === old ? ANOTHER : undefined), () => out.sweep(folder));
+  assert.ok(fs.existsSync(old));
+  out.sweep(folder);
+  assert.ok(!fs.existsSync(old));
 });
 
 test("an out folder on a drive or a share that is not there is refused, not looked for forever", () => {
@@ -1005,7 +1161,7 @@ test("a disk that fills while the run writes is said in plain words, and a file 
   assert.equal(full.stderr.split("\n").filter(Boolean).pop(), `musicfit: Cannot write to ${folder}: the disk is full`);
   const denied = cli([file, "--length", "12", "--out", folder], { FFMPEG_PATH: path.join(FIXTURES, "deniedwav", "ffmpeg") });
   assert.equal(denied.status, 1);
-  assert.equal(denied.stderr.split("\n").filter(Boolean).pop(), `musicfit: ffmpeg: Error opening output ${path.join(folder, "fitted.wav")}: Permission denied`);
+  assert.equal(denied.stderr.split("\n").filter(Boolean).pop(), `musicfit: ffmpeg: "Error opening output ${path.join(folder, "fitted.wav")}: Permission denied"`);
   // Node's own words for a file it writes.
   const { fit } = require("../skills/musicfit/scripts/lib/fit");
   const real = fs.writeFileSync;
@@ -1294,10 +1450,10 @@ test("a track or a voice named like the words for a full disk is not taken for o
   const run = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8" });
   const track = run(["No space left on device.wav", "--length", "12"]);
   assert.equal(track.status, 1);
-  assert.equal(track.stderr.split("\n").filter(Boolean).pop(), "musicfit: Cannot read No space left on device.wav: it is not a kind of file ffmpeg reads, or it is cut short or damaged");
+  assert.equal(track.stderr.split("\n").filter(Boolean).pop(), `musicfit: Cannot read No space left on device.wav: it is not a kind of file musicfit reads, or it is cut short or damaged. It reads ${READS}: turn any other into one of them first`);
   const voice = run(["Disk quota exceeded.wav", "--length", "12", "--voice", "No space left on device.wav"]);
   assert.equal(voice.status, 1);
-  assert.equal(voice.stderr.split("\n").filter(Boolean).pop(), "musicfit: Cannot read No space left on device.wav: it is not a kind of file ffmpeg reads, or it is cut short or damaged");
+  assert.equal(voice.stderr.split("\n").filter(Boolean).pop(), `musicfit: Cannot read No space left on device.wav: it is not a kind of file musicfit reads, or it is cut short or damaged. It reads ${READS}: turn any other into one of them first`);
   assert.deepEqual(fs.readdirSync(cwd).sort(), ["Disk quota exceeded.wav", "No space left on device.wav"]);
 });
 
@@ -1366,86 +1522,36 @@ test("a cues.json, a lock or the cues.json beside a video that is a pipe or a li
   assert.match(again.stderr, /musicfit: "video\.mp4" is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from, or --video-sound drop to leave that sound out\n$/);
 });
 
-// A folder as musicfit 0.1 left it: its cues.json lists the files with no
-// record of them, and its WAVs carry the version of the ffmpeg that wrote
-// them. Made from a fit of this release, by taking that record out and
-// writing the WAVs again as ffmpeg does by default.
-function oldFolder(name, args) {
-  const folder = outDir(name);
-  const run = cli([fixture("house").file, ...args, "--out", folder]);
-  assert.equal(run.status, 0, run.stderr);
+test("a cues.json that keeps no record of the files beside it, as musicfit 0.1 wrote it, vouches for none, itself included: a run in its folder is refused before any work with the files named, and one put there to list the user's own files gets none of them replaced", () => {
+  const { file } = fixture("house");
+  // A folder as 0.1 left it.
+  const folder = goodFit("old-folder");
   const cuesFile = path.join(folder, "cues.json");
   const c = JSON.parse(fs.readFileSync(cuesFile, "utf8"));
   delete c.sizes;
   delete c.sha256;
-  delete c.video;
-  for (const wav of ["fitted.wav", "mix.wav"].filter((n) => fs.existsSync(path.join(folder, n)))) {
-    const again = path.join(folder, `again-${wav}`);
-    const made = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", "-i", path.join(folder, wav), "-c:a", "pcm_s24le", again], { encoding: "utf8" });
-    assert.equal(made.status, 0, made.stderr);
-    fs.renameSync(again, path.join(folder, wav));
-  }
   fs.writeFileSync(cuesFile, JSON.stringify(c, null, 2) + "\n");
-  return folder;
-}
-
-// A stereo WAV of `seconds`, 48 kHz at 16 bits.
-function wav16(file, seconds) {
-  const L = new Float32Array(Math.round(seconds * 48000)).map((_, i) => 0.1 * Math.sin(i / 20));
-  writeWav(file, { rate: 48000, L, R: L });
-}
-
-test("in a folder musicfit 0.1 wrote, a file counts as its own only while it looks as 0.1 left it, so the user's files there are never replaced", () => {
-  const { file } = fixture("house");
-  const voiceFile = fixture("voice").file;
-  // An upgrade: the 0.1 fit's mix.wav goes with the first fit without a voice.
-  const upgrade = oldFolder("old-upgrade", ["--length", "12", "--hit", "8", "--voice", voiceFile]);
-  const plain = cli([file, "--length", "12", "--out", upgrade]);
-  assert.equal(plain.status, 0, plain.stderr);
-  assert.match(plain.stdout, new RegExp(`Note    This run removed the earlier fit's mix\\.wav from ${quote(upgrade)}, as it does not write one\\.`));
-  assert.deepEqual(fs.readdirSync(upgrade).sort(), ["FIT.md", "cues.json", "fitted.wav", "seams.png"]);
-
-  // The user's own mix put in its place: left alone by a fit without a voice,
-  // and a fit with one is refused.
-  const mixed = oldFolder("old-mixed", ["--length", "12", "--hit", "8", "--voice", voiceFile]);
-  wav16(path.join(mixed, "mix.wav"), 12);
-  const theirs = snapshot(mixed)["mix.wav"];
-  const withVoice = cli([file, "--length", "12", "--voice", voiceFile, "--out", mixed]);
-  assert.equal(withVoice.status, 1, withVoice.stderr);
-  assert.match(withVoice.stderr, new RegExp(`musicfit: ${quote(path.join(mixed, "mix.wav"))} is not the mix\\.wav musicfit wrote there, and this run would replace it`));
-  const without = cli([file, "--length", "12", "--out", mixed]);
-  assert.equal(without.status, 0, without.stderr);
-  assert.doesNotMatch(without.stdout, /This run removed/);
-  assert.equal(snapshot(mixed)["mix.wav"], theirs);
-
-  // A FIT.md the user changed after the run, and a seams.png of another
-  // program's, under a cues.json copied with them: each is refused.
-  const changed = oldFolder("old-changed", ["--length", "12", "--hit", "8"]);
-  const notes = path.join(changed, "FIT.md");
-  fs.appendFileSync(notes, "\nMy notes on the cut.\n");
-  const later = new Date(fs.statSync(path.join(changed, "cues.json")).mtimeMs + 5 * 60000);
-  fs.utimesSync(notes, later, later);
-  const edited = cli([file, "--length", "12", "--out", changed]);
-  assert.equal(edited.status, 1, edited.stderr);
-  assert.match(edited.stderr, new RegExp(`musicfit: ${quote(notes)} is not the FIT\\.md musicfit wrote there, and this run would replace it`));
-  const copied = outDir("old-copied");
-  fs.mkdirSync(copied);
-  fs.copyFileSync(path.join(changed, "cues.json"), path.join(copied, "cues.json"));
-  wav16(path.join(copied, "fitted.wav"), 12);
-  fs.writeFileSync(path.join(copied, "seams.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-  const before = snapshot(copied);
-  const over = cli([file, "--length", "12", "--out", copied]);
-  assert.equal(over.status, 1, over.stderr);
-  assert.match(over.stderr, new RegExp(`musicfit: ${quote(copied)} holds fitted\\.wav and seams\\.png, which are not the files musicfit wrote there, and this run would replace them`));
-  assert.deepEqual(snapshot(copied), before);
-  // 24-bit stereo of another length is not 0.1's fitted.wav either.
-  const longer = outDir("old-longer");
-  fs.mkdirSync(longer);
-  fs.copyFileSync(path.join(changed, "cues.json"), path.join(longer, "cues.json"));
-  fs.copyFileSync(file, path.join(longer, "fitted.wav"));
-  const other = cli([file, "--length", "12", "--out", longer]);
-  assert.equal(other.status, 1, other.stderr);
-  assert.match(other.stderr, /fitted\.wav is not the fitted\.wav musicfit wrote there/);
+  const why = "keeps no record of the files beside it, as musicfit 0.1 wrote it, so this run does not take";
+  const refused = (at, args, named) => {
+    const before = snapshot(at);
+    const run = cli([file, ...args, "--out", at]);
+    assert.equal(run.status, 1, run.stderr);
+    assert.equal(run.stderr.split("\n").filter(Boolean).pop(), `musicfit: The cues.json in ${at} ${why} ${named} there for an earlier run's, and it would replace ${named === "cues.json" ? "it: move it" : "them: move them"}, or give another --out`);
+    assert.deepEqual(snapshot(at), before);
+  };
+  refused(folder, ["--length", "12"], "fitted.wav, cues.json, seams.png and FIT.md");
+  refused(folder, ["--analyze"], "cues.json, seams.png and FIT.md");
+  // One made up beside the user's own files, which look as 0.1's do.
+  const planted = outDir("old-planted");
+  fs.mkdirSync(planted);
+  for (const name of ["cues.json", "fitted.wav"]) fs.copyFileSync(path.join(folder, name), path.join(planted, name));
+  refused(planted, ["--length", "12"], "fitted.wav and cues.json");
+  fs.unlinkSync(path.join(planted, "fitted.wav"));
+  refused(planted, ["--length", "12"], "cues.json");
+  // With them moved, as it says, the run goes on.
+  fs.unlinkSync(path.join(planted, "cues.json"));
+  const run = cli([file, "--length", "12", "--out", planted]);
+  assert.equal(run.status, 0, run.stderr);
 });
 
 // A run killed in the moment it moved its files in: its hidden folder with

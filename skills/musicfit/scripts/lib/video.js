@@ -11,11 +11,10 @@
 // the sound. Everything here counts from the picture's first frame, and in
 // video.mp4 that frame and the sound both start at 0.
 
-const fs = require("node:fs");
 const path = require("node:path");
-const { RATE, run, decode, gone, where, reason, quoted } = require("./audio");
+const { RATE, run, decode, gone, where, opening, reason, quoted } = require("./audio");
 const { blocks } = require("./breathe");
-const { damaged, boxes, ownLines, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
+const { damaged, boxes, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 
 const num = (x, digits) => String(Number(x.toFixed(digits)));
 
@@ -37,73 +36,102 @@ function nominal(fps) {
 const mark = (version) => `musicfit ${version}: a fitted track laid under this picture`;
 const MARK = /^musicfit \S+: a fitted track laid under this picture$/;
 
-// What ffmpeg says of the input: its lines from "Input #0" up to the first
-// output.
-function inputSection(said) {
-  const from = Math.max(0, said.indexOf("Input #0"));
-  const rest = said.slice(from);
-  const to = rest.search(/^(Output #0|Stream mapping:)/m);
-  return to < 0 ? rest : rest.slice(0, to);
+// What framecrc says of the streams it was given in the head of what it
+// wrote, `crc`: by each stream's number there its kind (audio, video or
+// subtitle), its codec, and a picture's size. All of it is ffmpeg's own
+// words and numbers. The streams and the tags ffmpeg lists of an input on
+// stderr are not read: it prints a tag's key and a file's name as they are,
+// so one that holds a line break made a line that read as a stream's, as a
+// tag's or as the end of the list, and a whole video was refused as damaged,
+// or lost its own sound.
+function headOf(crc) {
+  const head = new Map();
+  for (const [, key, number, value] of crc.matchAll(/^#(media_type|codec_id|dimensions) (\d+): (.*)$/gm)) head.set(Number(number), { ...head.get(Number(number)), [key]: value });
+  return [...head.values()];
 }
 
-// The line of ffmpeg's lines of the input, `input` (see inputSection()),
-// that lists the picture musicfit reads: the one -map 0:V:0 takes, the
-// video stream of the lowest number that is not a cover, "(attached pic)".
-// ffmpeg lists the streams of an MPEG-TS program by program, and the first
-// one listed can be another, of a program that comes first in the file's
-// list of them. "" when there is none.
-function pictureOf(input) {
-  let picture = "";
-  let least = Infinity;
-  for (const line of input.split("\n")) {
-    const stream = /^\s*Stream #0:(\d+)\b.*: Video: /.exec(line);
-    if (stream && !/\(attached pic\)/.test(line) && Number(stream[1]) < least) {
-      least = Number(stream[1]);
-      picture = line;
+// The codecs of the sound streams and of the subtitle streams of the video
+// that `input` opens (see opening() in audio.js), each in the order of its
+// kind. framecrc is given them beside the picture, and no packet of any
+// (-fs 1), from past the end of the video (-ss), as ffmpeg 8 else reads on
+// to the first line of a subtitle, however late it comes. It takes no sound
+// whose sample rate ffmpeg does not know, as one that starts late in an
+// MPEG-TS: then each stream is asked for alone, and one it does not take is
+// there all the same, its codec unknown.
+const STREAMS_MOST = 64;
+const PAST_ANY = "1000000";
+async function beside(input) {
+  const heads = async (...maps) => headOf(await framecrc(["-v", "error", "-ss", PAST_ANY, ...input, ...maps.flatMap((map) => ["-map", map]), "-c", "copy", "-fs", "1"]));
+  const failed = (err) => {
+    if (err.unstarted || err.stopped) throw err;
+    return null;
+  };
+  const all = await heads("0:V:0", "0:a?", "0:s?").catch(failed);
+  const codecs = (kind) => all.filter((stream) => stream.media_type === kind).map((stream) => stream.codec_id);
+  if (all) return { sounds: codecs("audio"), subtitles: codecs("subtitle") };
+  const each = async (kind) => {
+    const found = [];
+    while (found.length < STREAMS_MOST) {
+      let codec = "unknown";
+      try {
+        codec = (await heads(`0:${kind}:${found.length}`))[0].codec_id;
+      } catch (err) {
+        failed(err);
+        if (noStream(ownLines(err.said, input[input.length - 1]))) break;
+      }
+      found.push(codec);
+    }
+    return found;
+  };
+  return { sounds: await each("a"), subtitles: await each("s") };
+}
+
+// What framecrc wrote of the streams `args` give it, as text.
+async function framecrc(args) {
+  const { chunks } = await run([...args, "-f", "framecrc", "pipe:1"]);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+// The comment tag of the video that `input` opens, "" for none, as ffmpeg's
+// ffmetadata writes the file's tags: `key=value`, a backslash before each =,
+// ;, #, backslash and line break in them, so a tag cannot make another. The
+// streams' tags and the chapters come after, each kind under its [line].
+async function commentOf(input) {
+  const { chunks } = await run(["-v", "error", ...input, "-f", "ffmetadata", "pipe:1"]);
+  const dump = Buffer.concat(chunks).toString("utf8");
+  for (let from = 0, to = 0; to < dump.length; to++) {
+    if (dump[to] === "\\") to++;
+    else if (dump[to] === "\n") {
+      const tag = dump.slice(from, to);
+      if (tag.startsWith("[")) break;
+      if (/^comment=/i.test(tag)) return tag.slice("comment=".length).replace(/\\([^])/g, "$1");
+      from = to + 1;
     }
   }
-  return picture;
+  return "";
 }
 
-// The lines of ffmpeg's lines of the input, `input` (see inputSection()),
-// that list its streams of `kind`, as "Audio" or "Subtitle", one for each
-// stream by its number: ffmpeg lists an MPEG-TS program by program, and a
-// stream two programs share under each of them.
-function streamsOf(input, kind) {
-  const listed = new RegExp(`^\\s*Stream #0:(\\d+)\\b.*: ${kind}: `);
-  const lines = new Map();
-  for (const line of input.split("\n")) {
-    const stream = listed.exec(line);
-    if (stream && !lines.has(stream[1])) lines.set(stream[1], line);
+// How long the video that `input` opens says it is, in seconds, as ffmpeg
+// lists it, or 0: read for the words of a refusal alone, and only where one
+// line gives it, as a tag's key can hold another.
+async function saysItHolds(input) {
+  try {
+    const { stderr } = await run(["-v", "info", "-nostats", ...input, "-map", "0:V:0", "-c", "copy", "-fs", "1", "-f", "framecrc", "pipe:1"]);
+    const lines = stderr.match(/^ *Duration: .*$/gm) || [];
+    const time = lines.length === 1 && /: (\d+):(\d\d):(\d\d(?:\.\d+)?)/.exec(lines[0]);
+    return time ? Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]) : 0;
+  } catch (err) {
+    if (err.unstarted || err.stopped) throw err;
+    return 0;
   }
-  return [...lines.values()];
 }
 
-// What ffmpeg lists of the input in what it printed as it read it, `said`:
-// its lines of the input (see inputSection()), the line of the picture
-// musicfit reads (see pictureOf()), and the lines of its sound and its
-// subtitle streams, one for each (see streamsOf()).
-function listing(said) {
-  const input = inputSection(said);
-  return { input, picture: pictureOf(input), sounds: streamsOf(input, "Audio"), subtitles: streamsOf(input, "Subtitle") };
-}
-
-// Whether ffmpeg lists the picture musicfit reads, on the line `picture`
-// (see pictureOf()), with no size, as where a file stops before it says,
-// or where what says it is damaged: ffmpeg 4.4 will not even start to copy
-// such a picture, and an MP4 cannot take it, so ffmpeg 8 and 9, which copy
-// what packets it has, fail to start the MP4 the picture goes into. Its
-// kind, if known, comes before the first comma, then "none" where its
-// pixels are named, and no size such as ", 160x96" after. A stream's number
-// in the file, as in [0x100], is no size. Another stream of no size, a
-// second picture or a cover, goes into no MP4 and refuses nothing. It
-// only words a refusal where ffmpeg has failed on the picture, and
-// refuses no video ffmpeg copies: ffmpeg prints a file's name and its
-// tags' keys as they are, so one that holds a line break and then a
-// stream's words makes a line that reads as a stream's.
-function sizeless(picture) {
-  return /^\s*Stream #0:\d+.*: Video: [^,\n]+, none\b/.test(picture) && !/, \d+x\d+\b/.test(picture);
-}
+// What ffmpeg says, on a line of its own, of a picture it finds no size of,
+// as where a file stops before it says, or where what says it is damaged:
+// ffmpeg 4.4 will not even start to copy such a picture, and an MP4 cannot
+// take it, so ffmpeg 8 and 9, which copy what packets it has, fail to start
+// the MP4 the picture goes into.
+const SIZELESS = /^\[[^\]\n]+\] dimensions not set\r?$/m;
 
 // The refusal of a video whose picture ffmpeg lists with no size, as it
 // does where the file is cut short or damaged, and also where a whole file's
@@ -119,9 +147,7 @@ const noFrames = (file) => new Error(`Cannot read ${file}: it is cut short or da
 // failed, `said`, and from the file's own boxes, `layout` (see boxes() in
 // unread.js): an Error, or null when ffmpeg's lines name none of these.
 // Only ffmpeg's own lines are read for them, with the file's name taken
-// out. ffmpeg's words for a file that stops early or holds a broken packet
-// count only where ffmpeg did not say it guessed what the file is: three
-// bytes of text named .mkv are read as a Matroska file that ended early.
+// out.
 function unread(file, said, layout) {
   const name = path.basename(file);
   const at = where(file);
@@ -131,10 +157,10 @@ function unread(file, said, layout) {
   if (index) return indexError(file);
   // No picture listed: a file of sound alone, or one damaged so that ffmpeg
   // lists none of its streams, so the words say only what ffmpeg found.
-  if (/matches no streams/.test(own)) return new Error(`ffmpeg finds no picture in ${name} to lay the music under`);
-  if (!/detected only with low score/.test(own) && damaged(own)) return new Error(`Cannot read ${file}: it is cut short or damaged`);
-  if (/Invalid data found/.test(own)) return noData(file, layout);
-  if (sizeless(pictureOf(inputSection(said)))) return noSize(file);
+  if (noStream(own)) return new Error(`ffmpeg finds no picture in ${name} to lay the music under`);
+  if (damaged(own)) return new Error(`Cannot read ${file}: it is cut short or damaged`);
+  if (/Invalid data found/.test(own)) return noData(file);
+  if (SIZELESS.test(own)) return noSize(file);
   // A file ffmpeg could not open, in ffmpeg's words for it.
   if (unopened(said, at)) return new Error(`Cannot read ${file}: ${reason(unnamed(said, at))}`);
   return null;
@@ -150,35 +176,33 @@ function unread(file, said, layout) {
 // take without encoding it again.
 async function probe(file) {
   const name = path.basename(file);
-  const size = (fs.statSync(file, { throwIfNoEntry: false }) || {}).size;
-  if (size === 0) throw new Error(`Cannot read ${file}: it is empty`);
+  const at = where(file);
+  // How every call here opens it: by the format its own first bytes tell,
+  // which refuses a file of no kind musicfit reads.
+  const { format, input } = opening(file);
   // An MP4 or a MOV whose index stops part way, as one whose recording or
   // download was cut off inside it: where it stops in the list of where the
   // picture's chunks are, or before the sound's part of it, ffmpeg says
   // nothing of it and reads a shorter video, or one with no sound. And one
   // behind an ID3v2 tag, whose picture ffmpeg can read from the wrong place.
-  const layout = boxes(where(file));
+  const layout = boxes(at);
   const early = refusedByBoxes(file, layout);
   if (early) throw early;
   let crc;
   let said;
   try {
-    const { chunks, stderr } = await run(["-v", "info", "-nostats", "-copyts", "-i", where(file), "-map", "0:V:0", "-c", "copy", "-f", "framecrc", "pipe:1"]);
+    const { chunks, said: words } = await run(["-v", "warning", "-nostats", "-copyts", ...input, "-map", "0:V:0", "-c", "copy", "-f", "framecrc", "pipe:1"]);
     crc = Buffer.concat(chunks).toString("utf8");
-    said = stderr;
+    said = words;
   } catch (err) {
     if (err.unstarted || err.stopped) throw err;
-    const why = err.stderr || err.message;
+    const why = err.said || err.message;
     if (/No such file|does not exist/.test(why) && gone(file)) throw new Error(`Cannot read ${file}: no such file`);
     // Else the line that says why, after the file's name.
     throw unread(file, why, layout) || new Error(`Cannot read ${file}: ${err.message}`);
   }
 
-  const { input, picture: pictureLine, sounds: soundLines, subtitles: subtitleLines } = listing(said);
-  const format = (/Input #0, ([^,\s]+)/.exec(input) || [])[1] || "";
-  // The file's own tags come before its duration; the streams' after.
-  const head = input.slice(0, Math.max(0, input.search(/^\s*Duration:/m)));
-  const comment = (/^\s*comment\s*:\s?(.*)$/im.exec(head) || [])[1] || "";
+  const [picture] = headOf(crc);
 
   // framecrc lists each packet as: stream, dts, pts, duration, size, crc,
   // and its flags when they are more than a key frame's. A packet flagged
@@ -216,27 +240,19 @@ async function probe(file) {
   // from its first frame.
   const start = Number.isFinite(first) ? first * unit : 0;
   const seconds = Number.isFinite(last) ? (last - first) * unit : 0;
-  // What ffmpeg itself said as it read the packets. Its own lines start at
-  // the left edge; the tags it prints of the file, under the input and again
-  // under the output, are indented, and the header that names the file is
-  // left out.
-  const reading = (said.includes("Input #0") ? said.replace(input, "") : said)
-    .split("\n")
-    .filter((line) => !/^\s/.test(line))
-    .join("\n");
-  if (damaged(reading)) {
-    const d = /^\s*Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)/m.exec(input);
-    const whole = d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0;
+  // What ffmpeg itself said as it read the packets.
+  if (damaged(ownLines(said, at))) {
+    const whole = await saysItHolds(input);
     throw new Error(`Cannot read ${file}: it is cut short or damaged (ffmpeg could read ${frames} ${frames === 1 ? "frame" : "frames"}, ${seconds.toFixed(2)} s${whole > seconds + 0.05 ? ` of the ${whole.toFixed(2)} s it says it holds` : ""})`);
   }
   // A still picture has its one frame, or comes in a kind of file that holds
   // pictures, whether or not ffmpeg finds its size, as ffmpeg 9 does not for
   // a PNG behind an ID3v2 tag. A video damaged rather than cut can read as
   // one too, so the words say only how it reads.
-  if (frames && (frames <= 1 || /^(image2|image2pipe|\w+_pipe)$/.test(format) || !(seconds > 0) || !step)) throw new Error(`${name} reads as a still picture, not a video`);
+  if (frames && (frames <= 1 || /_pipe$/.test(format) || !(seconds > 0) || !step)) throw new Error(`${name} reads as a still picture, not a video`);
   // A file cut short can list a picture with no frame of it, and with no
   // size, which ffmpeg 4.4 fails on before this.
-  if (!frames) throw sizeless(pictureLine) ? noSize(file) : noFrames(file);
+  if (!frames) throw picture && picture.dimensions === "0x0" ? noSize(file) : noFrames(file);
   // The rate holds steady when every gap is a whole number of steps, give
   // or take a tick of the timebase or a millisecond (a 29.97 fps video in a
   // millisecond timebase steps 33 and 34, and keeps those steps when it is
@@ -253,18 +269,21 @@ async function probe(file) {
   const places = steps.reduce((sum, k) => sum + k, 0);
 
   try {
-    await run(["-v", "error", "-i", where(file), "-map", "0:V:0", "-c", "copy", "-frames:v", "1", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+delay_moov", "pipe:1"]);
+    await run(["-v", "error", ...input, "-map", "0:V:0", "-c", "copy", "-frames:v", "1", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+delay_moov", "pipe:1"]);
   } catch (err) {
     if (err.stopped || err.unstarted) throw err;
-    const tag = /Could not find tag for codec (\w+)/.exec(err.stderr || err.message);
+    const own = ownLines(err.said, at);
+    const tag = /^\[[^\]\n]+\] Could not find tag for codec (\w+)/m.exec(own);
     if (tag) throw new Error(`${name}'s picture is ${tag[1]}, which an MP4 cannot hold without encoding it again: give --video an H.264 or HEVC copy of it`);
     // A picture of no size, which no MP4 takes: ffmpeg 8 and 9 read its
     // packets above, and fail here.
-    if (sizeless(pictureLine)) throw noSize(file);
-    // Else the line that says why, after the file's name, as a damaged
-    // picture's setup can leave ffmpeg with its pixels and no size.
+    if (SIZELESS.test(own)) throw noSize(file);
+    // Else the line that says why, after the file's name.
     throw new Error(`Cannot read ${file}: ${err.message}`);
   }
+  const [{ sounds, subtitles }, comment] = await Promise.all([beside(input), commentOf(input)]).catch((err) => {
+    throw err.stopped || err.unstarted ? err : new Error(`Cannot read ${file}: ${err.message}`);
+  });
 
   // A steady rate from the first frame to the last, which a timebase in
   // whole milliseconds rounds no frame of; else frames over the time. At a
@@ -278,10 +297,10 @@ async function probe(file) {
     frames: constant && span > 0 ? places + 1 : frames,
     fps: constant && span > 0 ? nominal(places / span) : frames / seconds,
     constant,
-    picture: (/: Video: (\w+)/.exec(pictureLine) || [])[1] || "unknown",
-    sound: soundLines.length ? (/: Audio: (\w+)/.exec(soundLines[0]) || [])[1] || "unknown" : null,
-    sounds: soundLines.length,
-    subtitles: subtitleLines.length,
+    picture: picture.codec_id,
+    sound: sounds[0] || null,
+    sounds: sounds.length,
+    subtitles: subtitles.length,
     made: MARK.test(comment.trim()),
   };
 }
@@ -397,24 +416,28 @@ async function encodeAac(samples, file) {
 // by `start`, so its first frame is at 0 with the sound. `comment` replaces
 // the video's own comment tag, so a mark another tool left there
 // (voiceoverfit marks its files so) is not carried over to a file it did
-// not make. HEVC is tagged hvc1, the tag QuickTime, Safari and iOS play.
+// not make, and no other tag of the video's, its chapters or its timecode
+// go along: they are the user's, or whoever's who made it, and the file goes
+// out to people. How its picture is turned to be shown is no tag, and stays;
+// a tag that said so turned the picture on ffmpeg 4.4 alone. HEVC is tagged
+// hvc1, the tag QuickTime, Safari and iOS play.
 // The run's own files are read by their names, from their own folder, as
 // the name of the out folder is the user's (see measureFile() in audio.js).
 async function mux(file, sound, out, { picture, comment, start }) {
   const tag = picture === "hevc" ? ["-tag:v", "hvc1"] : [];
-  await run(["-v", "error", "-copyts", "-itsoffset", (-start).toFixed(6), "-i", where(file), "-i", path.basename(sound), "-map", "0:V:0", "-map", "1:a:0", "-c", "copy", ...tag, "-metadata", `comment=${comment}`, "-movflags", "+faststart", "-y", where(out)], null, { writes: where(out), cwd: path.dirname(sound) });
+  await run(["-v", "error", "-copyts", "-itsoffset", (-start).toFixed(6), ...opening(file).input, "-f", "mov", "-i", path.basename(sound), "-map", "0:V:0", "-map", "1:a:0", "-c", "copy", ...tag, "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-metadata", `comment=${comment}`, "-movflags", "+faststart", "-y", where(out)], null, { writes: where(out), cwd: path.dirname(sound) });
   // Read back, every packet of it, before the run may put it in place: an
   // MP4 whose index did not get written is no video, whatever ffmpeg said.
   let why = null;
   const name = path.basename(out);
   try {
-    const { stderr } = await run(["-v", "error", "-i", name, "-map", "0", "-c", "copy", "-f", "null", "-"], null, { cwd: path.dirname(out) });
-    if (damaged(stderr)) why = "it is cut short";
+    const { said } = await run(["-v", "error", "-f", "mov", "-i", name, "-map", "0", "-c", "copy", "-f", "null", "-"], null, { cwd: path.dirname(out) });
+    if (damaged(ownLines(said, name))) why = "it is cut short";
   } catch (err) {
     if (err.stopped || err.unstarted) throw err;
-    why = err.message.replace(/^ffmpeg: /, "").split(`${name}: `).join("");
+    why = reason(unnamed(err.said || "", name), err.exit);
   }
   if (why) throw new Error(`The video.mp4 this run wrote cannot be read back (${why}), so it was not put in place`);
 }
 
-module.exports = { probe, unread, listing, fits, ownSound, pastEnd, encodeAac, mux, mark, fpsText, PAST, LENGTH_LEAST, LENGTH_MOST };
+module.exports = { probe, unread, fits, ownSound, pastEnd, encodeAac, mux, mark, fpsText, PAST, LENGTH_LEAST, LENGTH_MOST };

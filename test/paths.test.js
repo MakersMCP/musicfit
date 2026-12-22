@@ -93,7 +93,7 @@ function takes(name) {
 // does, it looks at one name of a path after the other and stops at the
 // first folder that is not there. `run` is given put(), which makes a file.
 function playing({ root, name: taken, most = Infinity }, run) {
-  const real = { lstatSync: fs.lstatSync, statSync: fs.statSync, accessSync: fs.accessSync, existsSync: fs.existsSync };
+  const real = { lstatSync: fs.lstatSync, statSync: fs.statSync, accessSync: fs.accessSync, openSync: fs.openSync, existsSync: fs.existsSync };
   const cwd = process.cwd;
   const short = (name) => (bytes(name) > 100 ? `long-${crypto.createHash("sha1").update(name).digest("hex")}` : name);
   const stand = (file) => path.join(root, ...path.relative(root, file).split("/").map(short));
@@ -110,7 +110,7 @@ function playing({ root, name: taken, most = Infinity }, run) {
     }
     return stand(whole);
   };
-  for (const name of ["lstatSync", "statSync", "accessSync"]) fs[name] = (file, ...rest) => real[name](played(file), ...rest);
+  for (const name of ["lstatSync", "statSync", "accessSync", "openSync"]) fs[name] = (file, ...rest) => real[name](played(file), ...rest);
   fs.existsSync = (file) => {
     try {
       return real.existsSync(played(file));
@@ -118,9 +118,10 @@ function playing({ root, name: taken, most = Infinity }, run) {
       return false;
     }
   };
+  // A file of a kind musicfit reads, by its first bytes.
   const put = (file) => {
     fs.mkdirSync(path.dirname(stand(file)), { recursive: true });
-    fs.writeFileSync(stand(file), "a file");
+    fs.writeFileSync(stand(file), "fLaC");
   };
   try {
     run(put);
@@ -339,7 +340,7 @@ test("on an NTFS disk, by ntfs-3g, runs from a folder named in 99 Japanese lette
   }
 });
 
-test("a link to a name its disk does not take is told as that for a track, itself or a folder on the way, and for an --out as a link to a folder that is not there", { skip: posix || (takes(BETWEEN[0]) && "the disk of the temp folder takes a name of 256 bytes") }, () => {
+test("a link to a name its disk does not take is told as that for a track, itself or a folder on the way, and for an --out on the way as a link to a folder that is not there, and itself as a link, which no run writes through", { skip: posix || (takes(BETWEEN[0]) && "the disk of the temp folder takes a name of 256 bytes") }, () => {
   const { file } = fixture("house");
   const cwd = path.join(dir, "links");
   fs.mkdirSync(cwd);
@@ -350,10 +351,10 @@ test("a link to a name its disk does not take is told as that for a track, itsel
     assert.equal(r.status, 1);
     assert.equal(r.stderr, `musicfit: Cannot read ${track}: it goes through a link to a name too long for its disk, and job.json was removed\n`);
   }
-  for (const [out, named] of [["link", "it"], ["link/fit", "link"]]) {
+  for (const [out, why] of [["link", "it is a link, and musicfit writes to no folder through one: give the folder itself as --out"], ["link/fit", `link is a link to ${name}, which is not there`]]) {
     const r = once({ track: file, analyze: true, out }, { cwd });
     assert.equal(r.status, 1);
-    assert.equal(r.stderr, `musicfit: Cannot write to ${out}: ${named} is a link to ${name}, which is not there, and job.json was removed\n`);
+    assert.equal(r.stderr, `musicfit: Cannot write to ${out}: ${why}, and job.json was removed\n`);
   }
   assert.deepEqual(fs.readdirSync(cwd), ["link"]);
 });

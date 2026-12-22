@@ -18,6 +18,8 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { oneLine, toJson } = require("./report");
 const { cut } = require("./params");
+const { quoted, stopChildren } = require("./audio");
+const { ownLines } = require("./unread");
 
 // The names musicfit writes in its folder.
 const OUTPUTS = ["fitted.wav", "mix.wav", "cues.json", "seams.png", "FIT.md"];
@@ -44,17 +46,68 @@ const lstat = (at) => fs.lstatSync(at, { throwIfNoEntry: false });
 
 const WHY = { EACCES: "permission denied", EPERM: "permission denied", EROFS: "the disk is read-only", ENOTDIR: "a file is in the way", ENOSPC: "the disk is full", EDQUOT: "the disk quota is used up", ENAMETOOLONG: "its name is too long" };
 
+// Whether what `s`, an lstat, tells of is this user's own. Windows names no
+// user of a file.
+const mine = (s) => typeof process.getuid !== "function" || s.uid === process.getuid();
+
+// Whether it was put in the folder `home` by one whose place that is: this
+// user, the system's own (root), or the user the folder belongs to, as a
+// service that lays out an earlier run's folder for the next one. Another
+// user who may write in the folder, as in a shared one, is none of these.
+function rightful(s, home) {
+  const folder = fs.statSync(home, { throwIfNoEntry: false });
+  return mine(s) || s.uid === 0 || (Boolean(folder) && s.uid === folder.uid);
+}
+
+// The folder of `dir` as the refusals name it: "it" for the out folder, and
+// one on the way as the user named the out folder.
+const named = (dir, folder) => (folder === path.resolve(dir) ? "it" : path.isAbsolute(dir) ? folder : path.relative(process.cwd(), folder) || folder);
+
+// Why musicfit writes nothing to `dir` over a link, in the words that
+// follow the folder's name in a refusal, or null. A project or an archive
+// can bring a link, which git, tar and unzip make as this user, and through
+// it a run would write, and remove the files of an earlier run, wherever it
+// leads. So no folder is written to through a link at its own name, nor
+// through one on its way that is in the folder musicfit runs in and leads
+// out of it, nor through one another user put there. Any other link on the
+// way is the system's or the user's own, as /tmp is on a Mac. One that leads
+// nowhere is writable()'s to name.
+function throughLink(dir) {
+  const target = path.resolve(dir);
+  const within = (at, folder) => at === folder || at.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep);
+  for (let at = target; path.dirname(at) !== at; at = path.dirname(at)) {
+    let s;
+    let home;
+    let to;
+    try {
+      s = lstat(at);
+      if (!s || !s.isSymbolicLink()) continue;
+      if (at === target) return "it is a link, and musicfit writes to no folder through one: give the folder itself as --out";
+      home = fs.realpathSync.native(path.dirname(at));
+      to = fs.realpathSync.native(at);
+    } catch {
+      continue;
+    }
+    const here = fs.realpathSync.native(process.cwd());
+    if (within(home, here) && !within(to, here)) return `${named(dir, at)}, on its way, is a link that leads out of the folder musicfit runs in: give the folder itself as --out`;
+    if (!rightful(s, home)) return `${named(dir, at)}, on its way, is a link another user made: give the folder itself as --out`;
+  }
+  return null;
+}
+
 // Whether the folder to write to can be made, checked before any work so a
 // run does not fail at its end over it (and so a recursive mkdir is never
 // tried where it does not return, such as /proc): the nearest folder that
 // exists has to be one, and one this user may write in and enter. A link to
 // a folder that is not there on the way is refused, and so is a drive or a
-// share that is not there, and a folder on the way that may not be entered.
-// A name too long for its disk is refused before this (pastDisk()).
+// share that is not there, and a folder on the way that may not be entered,
+// and the folder where a link leads to it that musicfit does not follow
+// (throughLink()). A name too long for its disk is refused before this
+// (pastDisk()).
 function writable(dir) {
+  const link = throughLink(dir);
+  if (link) throw new Error(`Cannot write to ${dir}: ${link}`);
   let at = path.resolve(dir);
-  // A folder on the way, named as the user named the out folder.
-  const named = (folder) => (folder === path.resolve(dir) ? "it" : path.isAbsolute(dir) ? folder : path.relative(process.cwd(), folder) || folder);
   while (!fs.existsSync(at)) {
     let s = null;
     try {
@@ -65,7 +118,7 @@ function writable(dir) {
       // the run just the same once it has done its work.
       if (!["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes(err.code)) throw new Error(`Cannot write to ${dir}: ${plainly(err)}`);
     }
-    if (s && s.isSymbolicLink()) throw new Error(`Cannot write to ${dir}: ${named(at)} is a link to ${fs.readlinkSync(at)}, which is not there`);
+    if (s && s.isSymbolicLink()) throw new Error(`Cannot write to ${dir}: ${named(dir, at)} is a link to ${fs.readlinkSync(at)}, which is not there`);
     const up = path.dirname(at);
     if (up === at) throw new Error(`Cannot write to ${dir}: ${at} is not there`);
     at = up;
@@ -122,8 +175,18 @@ function cuesAt(at) {
   }
 }
 
-// The musicfit cues.json in `dir`, or null.
-const cuesIn = (dir) => cuesAt(path.join(dir, "cues.json"));
+// The musicfit cues.json in `dir`, put there by one whose place it is (see
+// rightful()), or null. Another user's says which files in a shared folder a
+// run may replace, and they are not that user's to give away.
+function cuesIn(dir) {
+  const at = path.join(dir, "cues.json");
+  const s = lstat(at);
+  return s && rightful(s, dir) ? cuesAt(at) : null;
+}
+
+// The record cues.json, `c`, keeps of the files beside it, or null for one
+// that has none, as musicfit 0.1 wrote it.
+const recordOf = (c) => (c && c.sha256 && typeof c.sha256 === "object" ? c.sha256 : null);
 
 // The files a musicfit run wrote in `dir`, as its cues.json lists them:
 // cues.json, seams.png and FIT.md always, fitted.wav for a fit, mix.wav
@@ -145,19 +208,21 @@ function listed(dir, c = cuesIn(dir)) {
 // else's files, or a file changed since, cues.json itself included, never
 // makes them musicfit's. FIT.md may have had its line ends turned into CR
 // LF, as git does on Windows. A cues.json with no SHA-256s, as musicfit 0.1
-// wrote it, is taken at its word for itself, and for the files it lists
-// only while they look as 0.1 left them (see asLeft()). A folder or a link
-// under one of those names is not the earlier run's.
+// wrote it, vouches for nothing, itself included: anyone can write one that
+// lists the files of another. A folder or a link under one of those names is
+// not the earlier run's, and neither is a file of another user than the one
+// cues.json belongs to.
 function earlier(dir) {
   const c = cuesIn(dir);
+  const sha = recordOf(c);
+  const own = lstat(path.join(dir, "cues.json"));
+  if (!sha || !own) return [];
   const names = listed(dir, c);
-  const sha = c && c.sha256 && typeof c.sha256 === "object" ? c.sha256 : null;
-  const sizes = c && c.sizes && typeof c.sizes === "object" ? c.sizes : {};
+  const sizes = c.sizes && typeof c.sizes === "object" ? c.sizes : {};
   const kept = (name) => {
     const at = path.join(dir, name);
     const s = lstat(at);
-    if (!s || !s.isFile()) return false;
-    if (!sha) return name === "cues.json" || asLeft(at, name, s, c, lstat(path.join(dir, "cues.json")));
+    if (!s || !s.isFile() || s.uid !== own.uid) return false;
     if (name === "cues.json") return sealed(c);
     if (typeof sha[name] !== "string") return false;
     if (s.size === sizes[name]) return digest(at) === sha[name];
@@ -167,79 +232,6 @@ function earlier(dir) {
     return text !== null && text.includes("\r\n") && hash(text.replace(/\r\n/g, "\n")) === sha[name];
   };
   return NAMES.filter((name) => names.includes(name) && kept(name));
-}
-
-// Whether a file a cues.json of musicfit 0.1 lists looks as 0.1 left it.
-// 0.1 kept no record of its files, but wrote them all within moments of
-// cues.json, each of its own kind: fitted.wav and mix.wav 48 kHz stereo at
-// 24 bits and cues.json's length long, seams.png a PNG that names musicfit
-// as its maker, FIT.md headed with the track's name. A file of another
-// kind, or one changed more than a minute before or after cues.json was
-// written, is the user's. 0.1 wrote no video.mp4.
-const MOMENTS = 60 * 1000;
-function asLeft(at, name, s, c, cues) {
-  if (!cues || Math.abs(s.mtimeMs - cues.mtimeMs) > MOMENTS) return false;
-  if (name === "fitted.wav" || name === "mix.wav") {
-    const wav = wavOf(at);
-    return Boolean(wav) && wav.rate === 48000 && wav.channels === 2 && wav.bits === 24 && Math.abs(wav.frames - c.length * 48000) <= 25;
-  }
-  if (name === "seams.png") return pngMaker(at) === "musicfit";
-  if (name === "FIT.md") {
-    const head = readHead(at, 4096).toString("utf8");
-    const title = `# ${c.track}`;
-    return head.startsWith(title) && /^( fitted to |\r?\n)/.test(head.slice(title.length));
-  }
-  return false;
-}
-
-// The first bytes of a file of its own, read without following a link or
-// waiting on a pipe; none for anything else.
-function readHead(at, most) {
-  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
-  let fd;
-  try {
-    fd = fs.openSync(at, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    if (!fs.fstatSync(fd).isFile()) return Buffer.alloc(0);
-    const bytes = Buffer.alloc(most);
-    return bytes.subarray(0, fs.readSync(fd, bytes, 0, most, 0));
-  } catch {
-    return Buffer.alloc(0);
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
-}
-
-// A WAV file's rate, channels, bits and length in frames, from its chunks;
-// null when it is not one.
-function wavOf(at) {
-  const b = readHead(at, 65536);
-  if (b.length < 12 || b.toString("latin1", 0, 4) !== "RIFF" || b.toString("latin1", 8, 12) !== "WAVE") return null;
-  let fmt = null;
-  for (let p = 12; p + 8 <= b.length; ) {
-    const id = b.toString("latin1", p, p + 4);
-    const size = b.readUInt32LE(p + 4);
-    if (id === "fmt " && size >= 16 && p + 24 <= b.length) fmt = { channels: b.readUInt16LE(p + 10), rate: b.readUInt32LE(p + 12), bits: b.readUInt16LE(p + 22) };
-    if (id === "data") return fmt && fmt.channels && fmt.bits ? { ...fmt, frames: size / (fmt.channels * (fmt.bits / 8)) } : null;
-    p += 8 + size + (size & 1);
-  }
-  return null;
-}
-
-// The Software text of a PNG, as musicfit 0.1 wrote it before the picture.
-function pngMaker(at) {
-  const b = readHead(at, 4096);
-  if (b.length < 8 || !b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return null;
-  for (let p = 8; p + 8 <= b.length; ) {
-    const size = b.readUInt32BE(p);
-    const type = b.toString("latin1", p + 4, p + 8);
-    if (type === "IDAT" || p + 8 + size > b.length) return null;
-    if (type === "tEXt") {
-      const [key, value] = b.toString("latin1", p + 8, p + 8 + size).split("\0");
-      if (key === "Software") return value;
-    }
-    p += 12 + size;
-  }
-  return null;
 }
 
 const hash = (text) => crypto.createHash("sha256").update(text).digest("hex");
@@ -343,11 +335,13 @@ const and = (names) => (names.length === 1 ? names[0] : `${names.slice(0, -1).jo
 // undone first, and one that goes stale meanwhile too, so the folder is read
 // only when it holds one run's files. A folder or a pipe under the lock's
 // name is no lock a run made, and place() says so.
-async function commitDone(target) {
+async function commitDone(dir) {
+  const target = path.resolve(dir);
   const at = path.join(target, LOCK);
   const started = Date.now();
   for (;;) {
-    undoKilled(target);
+    const left = undoKilled(target);
+    if (left) throw new Error(`Cannot write to ${dir}: ${halfDoneBy(dir, left)}, or give another --out`);
     const s = lstat(at);
     if (!s || !s.isFile() || Date.now() - started > LOCK_WAIT) return;
     await pause(25);
@@ -361,13 +355,20 @@ async function commitDone(target) {
 async function claim(dir, writes, inputs = []) {
   writable(dir);
   if (!fs.existsSync(dir)) return;
-  await commitDone(path.resolve(dir));
+  await commitDone(dir);
   for (const name of writes) {
     const s = lstat(path.join(dir, name));
     if (s && s.isDirectory()) throw new Error(`${path.join(dir, name)} is a folder, and this run writes its ${name} there: move it, or give another --out`);
   }
   const ours = earlier(dir);
   const theirs = writes.filter((name) => isFile(path.join(dir, name)) && !ours.includes(name));
+  const them = theirs.length === 1 ? "it" : "them";
+  // A musicfit cues.json there that vouches for nothing.
+  if (theirs.length && cuesAt(path.join(dir, "cues.json"))) {
+    const c = cuesIn(dir);
+    const why = !c ? "belongs to another user" : !recordOf(c) ? "keeps no record of the files beside it, as musicfit 0.1 wrote it" : null;
+    if (why) throw new Error(`The cues.json in ${dir} ${why}, so this run does not take ${and(theirs)} there for an earlier run's, and it would replace ${them}: move ${them}, or give another --out`);
+  }
   // A file the cues.json there lists that is not as that run wrote it.
   const list = listed(dir);
   const changed = theirs.some((name) => list.includes(name));
@@ -476,7 +477,7 @@ function begin(dir) {
     file: (name) => path.join(open(state), name),
     scratch: (name) => path.join(open(state), ".tmp", name),
     removes: async (writes) => {
-      await commitDone(state.target);
+      await commitDone(state.dir);
       return (state.removing = earlier(state.target).filter((name) => !writes.includes(name)));
     },
     commit: () => commit(state),
@@ -501,6 +502,8 @@ function begin(dir) {
 // shut out the others the ACL lets in).
 function open(state) {
   if (state.work) return state.work;
+  const link = throughLink(state.dir);
+  if (link) throw told(new Error(`Cannot write to ${state.dir}: ${link}`));
   const home = fs.existsSync(state.target) ? state.target : path.dirname(state.target);
   for (let at = home; !fs.existsSync(at) && path.dirname(at) !== at; at = path.dirname(at)) state.made.push(at);
   const work = path.join(home, `.musicfit-part-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
@@ -589,9 +592,10 @@ function staleLock(at) {
 }
 
 // Undoes what a run killed while it put its files in `target` left there.
+// Returns the hidden folder of one it leaves (see takeOver()), else null.
 function undoKilled(target) {
   const stale = staleLock(path.join(target, LOCK));
-  if (stale !== null) takeOver(target, stale);
+  return stale === null ? null : takeOver(target, stale);
 }
 
 // A lock a killed run left is taken away, only while it is still the one
@@ -601,17 +605,21 @@ function undoKilled(target) {
 // folder's .old; its own cues.json, which goes in last, is still in that
 // hidden folder. Under the lock, taken over, the out folder is put back as
 // it was before that run: its new files go back to its hidden folder, which
-// then goes, and the earlier files come back, cues.json last.
+// then goes, and the earlier files come back, cues.json last. A hidden folder
+// of another user is left with its lock, and returned: one made up by
+// another who may write there would put files of theirs in place, and take
+// this user's away. Else null is returned.
 function takeOver(target, stale) {
   const at = path.join(target, LOCK);
-  if (staleLock(at) !== stale) return;
-  fs.rmSync(at, { force: true });
+  if (staleLock(at) !== stale) return null;
   const work = halfDone(target, Number(stale.trim().split(" ")[1]));
-  if (!work) return;
+  if (work && !mine(fs.lstatSync(work))) return work;
+  fs.rmSync(at, { force: true });
+  if (!work) return null;
   try {
-    if (!lock(at)) return;
+    if (!lock(at)) return null;
   } catch {
-    return;
+    return null;
   }
   try {
     putBack(target, work);
@@ -622,7 +630,14 @@ function takeOver(target, stale) {
       // Gone already.
     }
   }
+  return null;
 }
+
+// What a run says of an out folder, `dir` as the user gave it, that holds
+// the half done commit of another user's run, with that run's hidden folder
+// `work`, in it or next to it.
+const halfDoneBy = (dir, work) =>
+  `a musicfit run of another user was killed there while it put its files in place, which that user's next run there puts right. Where nothing of that run is to be kept, remove ${path.join(dir, LOCK)} and ${path.join(path.dirname(work) === path.resolve(dir) ? dir : path.dirname(dir), path.basename(work))}`;
 
 // The hidden folder of the run `pid`, in the out folder or next to it, that
 // still holds its cues.json: one killed before it had put all its files in.
@@ -723,16 +738,15 @@ async function place(state) {
         if (err.code !== "EEXIST") throw failed(plainly(err));
       }
     }
+    // A link made there while the run worked.
+    const link = throughLink(state.dir);
+    if (link) throw failed(link);
     let held = false;
     try {
       held = lock(at);
     } catch (err) {
       if (err.code !== "ENOENT") throw failed(plainly(err));
-      // A link to a folder that is not there, made while the run worked:
-      // no waiting makes it one.
-      const s = lstat(target);
-      if (s && s.isSymbolicLink() && !fs.existsSync(target)) throw failed(`it is a link to ${fs.readlinkSync(target)}, which is not there`);
-      // Else the folder went again in the meantime: it is made again.
+      // The folder went again in the meantime: it is made again.
     }
     if (held) {
       try {
@@ -748,7 +762,8 @@ async function place(state) {
     }
     const stale = staleLock(at);
     if (stale !== null) {
-      takeOver(target, stale);
+      const left = takeOver(target, stale);
+      if (left) throw failed(halfDoneBy(state.dir, left));
       continue;
     }
     // A folder or a pipe under the lock's name is no lock a run made, and
@@ -956,21 +971,26 @@ function full(state, code) {
 // is given as it is.
 function explain(state, err) {
   if (err.told) return err;
-  const code = ["ENOSPC", "EDQUOT"].includes(err.code) ? err.code : fullDisk(err.stderr);
+  const code = ["ENOSPC", "EDQUOT"].includes(err.code) ? err.code : fullDisk(err.said);
   let said = err;
   if (code) said = new Error(full(state, code));
   else if (state.work && WHY[err.code] && typeof err.path === "string" && err.path.startsWith(state.work + path.sep)) said = new Error(`Cannot write to ${state.dir}: ${WHY[err.code]}`);
-  else if (state.work && err.message.includes(state.work)) err.message = err.message.split(path.join(state.work, ".tmp") + path.sep).join(state.dir + path.sep).split(state.work + path.sep).join(state.dir + path.sep);
+  else if (state.work) {
+    const swapped = (text) => text.split(path.join(state.work, ".tmp") + path.sep).join(state.dir + path.sep).split(state.work + path.sep).join(state.dir + path.sep);
+    // ffmpeg's line stands in the message quoted, and cut where it is long
+    // (see quoted() in audio.js), so the path goes from the line itself.
+    if (err.line) err.message = err.message.split(quoted(err.line)).join(quoted(swapped(err.line)));
+    err.message = swapped(err.message);
+  }
   if (state.left) said.message = `${said.message.replace(/\.$/, "")}. ${asWas(state)}.`;
   return said;
 }
 
-// A full disk as ffmpeg says it: one of its own lines, which start at the
-// left edge (a file's tags are indented), ending in the system's words for
-// it. A file's name in a message is never read for them.
-function fullDisk(stderr) {
-  for (const line of String(stderr || "").split(/\r?\n|\r/)) {
-    if (/^\s/.test(line)) continue;
+// A full disk as ffmpeg says it: one of its own lines (see ownLines() in
+// unread.js) ending in the system's words for it. A file's name in a message
+// is never read for them.
+function fullDisk(said) {
+  for (const line of ownLines(said || "").split(/\r?\n|\r/)) {
     if (/: No space left on device\s*$/.test(line)) return "ENOSPC";
     if (/: Disk quota exceeded\s*$/.test(line)) return "EDQUOT";
   }
@@ -993,7 +1013,7 @@ function abort(state) {
 // their hidden folders. Returns what each run that began and did not end
 // well, these and any that failed a moment before, says of its out folder.
 function stopAll() {
-  require("./audio").stopChildren();
+  stopChildren();
   for (const state of [...live]) abort(state);
   return [...unfinished].map(asWas);
 }
@@ -1041,7 +1061,8 @@ const cutShort = (work) => isFolder(path.join(work, ".old")) && Boolean(lstat(pa
 // One whose earlier files a message sent the user to keeps them, and so does
 // one cut short while it moved its files in, which this run may not be the
 // one to put back. A folder this user may not look into stays too: a run
-// that has ended well does not fail over another run's leftovers.
+// that has ended well does not fail over another run's leftovers. So does
+// another user's, as its name and its files are all that say what it is.
 function sweep(folder) {
   let entries = [];
   try {
@@ -1054,7 +1075,7 @@ function sweep(folder) {
     if (!m || !entry.isDirectory()) continue;
     const at = path.join(folder, entry.name);
     try {
-      if (running(Number(m[1])) || Date.now() - touched(at) < STALE || lstat(path.join(at, KEPT)) || cutShort(at)) continue;
+      if (!mine(fs.lstatSync(at)) || running(Number(m[1])) || Date.now() - touched(at) < STALE || lstat(path.join(at, KEPT)) || cutShort(at)) continue;
       remove(at);
     } catch {
       // Left where it is.

@@ -19,4 +19,15 @@ function notFile(stat) {
   return stat.isFIFO() ? "a named pipe" : stat.isSocket() ? "a socket" : stat.isCharacterDevice() || stat.isBlockDevice() ? "a device" : "no regular file";
 }
 
-module.exports = { ArgumentError, notFile };
+// The errors that say the system is short of something to start a program
+// or to open a file with, not that ffmpeg or the file is wrong: what it is
+// short of, and what to do.
+const SHORT = {
+  EMFILE: "too many open files. Raise the limit on open files (ulimit -n) and run it again",
+  ENFILE: "the system has too many files open. Run it again once fewer are",
+  EAGAIN: "the system starts no more processes for now. Run it again once fewer are running",
+  ENOMEM: "not enough memory. Free some and run it again",
+  E2BIG: "its environment is too large. Run it with fewer or shorter environment variables",
+};
+
+module.exports = { ArgumentError, notFile, SHORT };

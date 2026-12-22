@@ -13,7 +13,9 @@ const { getSystemErrorMap } = require("node:util");
 const { spawn } = require("node:child_process");
 const { CHUNK, breathe } = require("./breathe");
 const { programPath, placesOf, isBare, wholePath } = require("./program");
-const { damaged, boxes, ownLines, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
+const { damaged, boxes, inColor, plain, failure, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
+const { tell } = require("./media");
+const { SHORT } = require("./errors");
 
 const RATE = 48000;
 
@@ -55,6 +57,16 @@ function handedOn() {
 // whose part before a colon is all letters and digits (9:16.mp4) for a
 // protocol, and never a full path.
 const where = (file) => whole(file);
+
+// How every call opens a file of the user's: `format`, the format its own
+// first bytes tell now (see tell() in media.js), which refuses a file of no
+// kind musicfit reads, and `input`, ffmpeg's arguments for it: past the bytes
+// before it, as that format, by its full path. The run's own files are
+// opened by their names, from their own folder, as the MP4 they are.
+function opening(file) {
+  const { format, skip } = tell(file, where(file));
+  return { format, input: [...(skip ? ["-skip_initial_bytes", String(skip)] : []), "-f", format, "-i", where(file)] };
+}
 
 // Whether a file the run looked at before any work is not there now, as
 // when it was taken away since: only then is a "No such file" that ffmpeg
@@ -159,16 +171,6 @@ function barred(file) {
   }
   return null;
 }
-
-// The errors that say the system is short of something to start a program
-// with, not that ffmpeg is wrong: what it is short of, and what to do.
-const SHORT = {
-  EMFILE: "too many open files. Raise the limit on open files (ulimit -n) and run it again",
-  ENFILE: "the system has too many files open. Run it again once fewer are",
-  EAGAIN: "the system starts no more processes for now. Run it again once fewer are running",
-  ENOMEM: "not enough memory. Free some and run it again",
-  E2BIG: "its environment is too large. Run it with fewer or shorter environment variables",
-};
 
 // The errors a start fails with that the system passes over, as glibc's
 // execvp does, to try the next folder of PATH: a file that is not there or
@@ -407,32 +409,46 @@ const WRONG = /error|\b(invalid|unable|cannot|can't|could not|couldn't|failed|no
 const INFO = /^(Input|Output) #\d|^Stream (mapping|#)|^Guessed Channel Layout|^Estimating duration|^Duration:|^Metadata:|^Press \[q\]|^(size|frame)=|^Summary:$/;
 
 // Whether ffmpeg was stopped by a signal: one it did not catch, or one it
-// caught, as Ctrl-C, after which it exits with 255. At -v info it then says
-// "Exiting normally, received signal N."; at -v error it says nothing at
-// all. ffmpeg 7 and newer also exit with 255 when the system refuses an
-// operation, but they say so first.
-function stopped(stderr, code, signal) {
-  return Boolean(signal) || /received signal \d+/.test(stderr || "") || (code === 255 && !String(stderr || "").trim());
+// caught, as Ctrl-C. At -v info it then says "Exiting normally, received
+// signal N." as its last line, and exits with 255, or, where it was still
+// opening its files, with any other code, 0 among them. At -v warning and
+// -v error it says nothing of it, and only the 255 tells it. ffmpeg 7 and
+// newer also exit with 255 when the system refuses an operation, but they
+// say so first, as an error. The words before the last line tell nothing: a
+// file's name or a word in it can hold them, and an ffmpeg that cannot read
+// one says why after them.
+function stopped(said, code, signal) {
+  return Boolean(signal) || Boolean(caught(said)) || (code === 255 && !failure(String(said || "")));
 }
+// The number of the signal in that line, or null. It is read as ffmpeg
+// printed it: it is no warning and no error, so it has no color, where one
+// of those, whose last words can be a file's, ends with the code that turns
+// its color off.
+const caught = (said) => (/(?:^|\n|\x1b\[0m)Exiting normally, received signal (\d+)\.\r?\n?$/.exec(said || "") || [])[1] || null;
 
-// Why ffmpeg failed, from what it printed: the last line that names an
-// error once the closing lines and the indented ones (a summary, the
-// streams) are left out, without the "[name @ 0x...]" that starts it; else
-// the last line it printed that says something.
-function reason(stderr, code, signal) {
-  if (signal) return `ffmpeg was stopped (${signal})`;
-  // ffmpeg stopped by a signal it caught, as Ctrl-C.
-  const caught = /received signal (\d+)/.exec(stderr || "");
-  if (caught) return `ffmpeg was stopped (signal ${caught[1]})`;
-  if (stopped(stderr, code, signal)) return "ffmpeg was stopped";
+// The line of what ffmpeg printed that says why it failed: the last that
+// names an error once the closing lines and the indented ones (a summary,
+// the streams) are left out, without the "[name @ 0x...]" that starts it;
+// else the last it printed that says something; "" for none.
+function lineOf(stderr) {
   const lines = String(stderr || "")
     .split(/\r?\n|\r/)
     .filter((line) => line.trim() && !/^\s/.test(line))
     .map((line) => line.replace(/^(\[[^\]]*\]\s*)+/, "").trim())
     .filter((line) => line && !CLOSING.some((closing) => closing.test(line)));
-  const line = lines.filter((l) => WRONG.test(l)).pop() || lines.filter((l) => !INFO.test(l)).pop();
-  if (!line) return `ffmpeg exited with ${code}`;
-  return /ffmpeg/i.test(line) ? line : `ffmpeg: ${line}`;
+  return lines.filter((l) => WRONG.test(l)).pop() || lines.filter((l) => !INFO.test(l)).pop() || "";
+}
+
+// Why ffmpeg failed: how it was stopped, or that line of its own lines,
+// quoted as ffmpeg's and not musicfit's, whatever it holds, as words of the
+// file's own can stand in it: a Matroska file's kind, the name of a stream's
+// codec.
+function reason(said, code, signal) {
+  if (signal) return `ffmpeg was stopped (${signal})`;
+  // ffmpeg stopped by a signal it caught, as Ctrl-C.
+  if (stopped(said, code, signal)) return caught(said) ? `ffmpeg was stopped (signal ${caught(said)})` : "ffmpeg was stopped";
+  const line = lineOf(ownLines(said || ""));
+  return line ? `ffmpeg: ${quoted(line)}` : `ffmpeg exited with ${code}`;
 }
 
 // ffmpeg 4.4 exits with 0 when it cannot finish a file: when the disk fills
@@ -440,11 +456,11 @@ function reason(stderr, code, signal) {
 // trailer of <file>: No space left on device" and leaves a file no player
 // reads. A call that writes `file` and says so, in those words for that
 // file or in ffmpeg 7's for its output, has failed, whatever its exit
-// code. Nothing else it prints is read for them, so a file's name, as in
-// what ffmpeg says of a video it reads, is never taken for its words.
-function unfinished(stderr, file) {
-  const said = `\n${stderr}`;
-  return said.includes(`\nError writing trailer of ${file}: `) || /\n\[out#\d+\/\w+ @ 0x[0-9a-f]+\] Error writing trailer\b/.test(said);
+// code. They are read in its own lines alone, so a file's name or a word in
+// it, as in what ffmpeg says of a video it reads, is never taken for them.
+function unfinished(said, file) {
+  const own = `\n${ownLines(said)}`;
+  return own.includes(`\nError writing trailer of ${file}: `) || /\n\[out#\d+\/\w+ @ 0x[0-9a-f]+\] Error writing trailer\b/.test(own);
 }
 
 // The ffmpeg processes running now, so a run that is stopped stops them
@@ -486,7 +502,7 @@ function call(file, args, input, { writes = null, cwd } = {}) {
     };
     let child;
     try {
-      child = spawn(file, ["-hide_banner", ...(input ? [] : ["-nostdin"]), ...args], { cwd, env: handedOn(), stdio: [input ? "pipe" : "ignore", "pipe", "pipe"] });
+      child = spawn(file, ["-hide_banner", ...(input ? [] : ["-nostdin"]), ...args], { cwd, env: inColor(handedOn()), stdio: [input ? "pipe" : "ignore", "pipe", "pipe"] });
     } catch (err) {
       failed(err);
       return;
@@ -505,9 +521,12 @@ function call(file, args, input, { writes = null, cwd } = {}) {
     child.stderr.on("data", (chunk) => err.push(chunk));
     child.on("close", (code, signal) => {
       running.delete(child);
-      const stderr = Buffer.concat(err).toString("utf8");
-      if (code === 0 && !(writes && unfinished(stderr, writes))) resolve({ chunks: out, stderr });
-      else reject(Object.assign(new Error(reason(stderr, code, signal)), { stderr, signal, stopped: stopped(stderr, code, signal) }));
+      // What ffmpeg printed, as it did, which ownLines() reads, and without
+      // its colors.
+      const said = Buffer.concat(err).toString("utf8");
+      const stderr = plain(said);
+      if (code === 0 && !caught(said) && !(writes && unfinished(said, writes))) resolve({ chunks: out, stderr, said });
+      else reject(Object.assign(new Error(reason(said, code, signal)), { stderr, said, line: lineOf(ownLines(said)), exit: code, signal, stopped: stopped(said, code, signal) }));
     });
     if (input) {
       // ffmpeg may stop reading early when it fails; the error that follows
@@ -567,12 +586,13 @@ async function floats(chunks) {
   return out;
 }
 
-// The first audio stream of any file ffmpeg reads (a video's too), or the
-// one numbered `stream` from 0, as interleaved floats at the given rate and
-// channel count. With `from` it is read on the file's own timeline from that
-// second on, for a video's own sound from its picture's first frame: cut
-// where the sound starts before it, silence where the sound starts after it
-// or has a gap, so a second into the sound is a second into the picture.
+// The first audio stream of a file of a kind in the table of media.js (a
+// video's too), or the one numbered `stream` from 0, as interleaved floats
+// at the given rate and channel count. With `from` it is read on the file's
+// own timeline from that second on, for a video's own sound from its
+// picture's first frame: cut where the sound starts before it, silence
+// where the sound starts after it or has a gap, so a second into the sound
+// is a second into the picture.
 // On the timeline it is read only up to `most` seconds past `from`: ffmpeg's
 // atrim drops what comes later before aresample fills a gap, as a timestamp
 // that jumps hours on, as in a damaged file, had it fill those hours with
@@ -586,18 +606,19 @@ async function decode(file, { rate = RATE, channels = 2, from = null, most = Inf
   const upTo = from !== null && Number.isFinite(most) ? `atrim=end=${(from + most).toFixed(6)},` : "";
   const align = from === null ? [] : ["-af", `${upTo}aresample=${rate}:async=1:first_pts=${Math.round(from * rate)}`];
   const at = where(file);
+  const { input } = opening(file);
   const layout = boxes(at);
   const early = refusedByBoxes(file, layout);
   if (early) throw early;
   let read;
   try {
-    read = await run(["-v", "error", ...timeline, "-i", at, "-map", `0:a:${stream}`, "-vn", ...align, "-ac", String(channels), "-ar", String(rate), "-f", "f32le", "pipe:1"]);
+    read = await run(["-v", "error", ...timeline, ...input, "-map", `0:a:${stream}`, "-vn", ...align, "-ac", String(channels), "-ar", String(rate), "-f", "f32le", "pipe:1"]);
   } catch (err) {
     if (err.unstarted || err.stopped) throw err;
     // ffmpeg says why early and sums up last, so all it said is searched.
     // Else the line that says why, after the file's name, so a run with a
     // track, a voice and a video says which of them ffmpeg could not read.
-    const said = err.stderr || err.message;
+    const said = err.said || err.message;
     if (/No such file|does not exist/.test(said) && gone(file)) throw new Error(`Cannot read ${file}: no such file`);
     throw unreadSound(file, said, layout) || new Error(`Cannot read ${file}: ${err.message}`);
   }
@@ -605,7 +626,7 @@ async function decode(file, { rate = RATE, channels = 2, from = null, most = Inf
   // ffmpeg reads what it can of a file cut short, the samples of an MP4 up
   // to where its data stops or a Matroska file up to where it ends, says so
   // and ends well.
-  if (damaged(ownLines(read.stderr, at))) throw new Error(`Cannot read ${file}: it is cut short or damaged (ffmpeg could read ${(samples.length / channels / rate).toFixed(2)} s of its sound)`);
+  if (damaged(ownLines(read.said, at))) throw new Error(`Cannot read ${file}: it is cut short or damaged (ffmpeg could read ${(samples.length / channels / rate).toFixed(2)} s of its sound)`);
   // No sound read: a file with none, or one damaged so that ffmpeg reads
   // none of it, and each version of ffmpeg reads such a file its own way, so
   // the refusal says only what the run read.
@@ -621,18 +642,17 @@ const noAudio = (message) => Object.assign(new Error(message), { noAudio: true }
 // failed, `said`, and from the file's own boxes, `layout` (see boxes() in
 // unread.js): an Error, or null when ffmpeg's lines name none of these.
 // Only ffmpeg's own lines are read for them, with the file's name taken
-// out. ffmpeg's words for a file that stops early are not read here: at -v
-// error ffmpeg does not say when it only guessed what a file is, and then it
-// reads three bytes of text named .mkv as a Matroska file that ended early.
+// out.
 function unreadSound(file, said, layout) {
   const at = where(file);
   const own = ownLines(said, at);
   const index = noIndex(own, layout);
   // No sound stream listed: a picture, or a file damaged so that ffmpeg
   // lists none of its streams, so the words say only what ffmpeg found.
-  if (index === "picture" || /matches no streams/.test(own)) return noAudio(`ffmpeg finds no sound stream in ${file}`);
+  if (index === "picture" || noStream(own)) return noAudio(`ffmpeg finds no sound stream in ${file}`);
   if (index) return indexError(file);
-  if (/Invalid data found/.test(own)) return noData(file, layout);
+  if (damaged(own)) return new Error(`Cannot read ${file}: it is cut short or damaged`);
+  if (/Invalid data found/.test(own)) return noData(file);
   // A file ffmpeg could not open, in ffmpeg's words for it.
   if (unopened(said, at)) return new Error(`Cannot read ${file}: ${reason(unnamed(said, at))}`);
   return null;
@@ -673,8 +693,8 @@ async function measure(samples, { rate = RATE, channels = 2 } = {}) {
 // it. Named from its own folder: the hosted service's ffmpeg refuses an input
 // with a % in its path, and the name of the out folder is the user's.
 async function measureFile(file) {
-  const { stderr } = await run(["-v", "info", "-nostats", "-i", path.basename(file), "-map", "0:a:0", "-af", METER, "-f", "null", "-"], null, { cwd: path.dirname(file) });
+  const { stderr } = await run(["-v", "info", "-nostats", "-f", "mov", "-i", path.basename(file), "-map", "0:a:0", "-af", METER, "-f", "null", "-"], null, { cwd: path.dirname(file) });
   return summary(stderr);
 }
 
-module.exports = { RATE, decode, unreadSound, encodeWav, gone, measure, measureFile, quoted, ready, run, reason, stopChildren, where };
+module.exports = { RATE, decode, unreadSound, encodeWav, gone, measure, measureFile, opening, quoted, ready, run, reason, stopChildren, where };

@@ -11,6 +11,16 @@ const { song, ambient, voice, writeWav } = require("./synth");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "musicfit-test-"));
 process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
 
+// A file musicfit takes for a WAV by its first bytes, as ffmpeg does, and
+// that holds no sound either reads: which ffmpeg a run used shows in what it
+// says of this one, and a file of another kind is refused before ffmpeg
+// opens it.
+function garbled() {
+  const file = path.join(dir, "garbled.wav");
+  if (!fs.existsSync(file)) fs.writeFileSync(file, Buffer.concat([Buffer.from("RIFF\xff\xff\0\0WAVE", "latin1"), Buffer.from("no sound in here, ".repeat(40), "latin1")]));
+  return file;
+}
+
 // Shorter cousins of the demo styles, so the tests run in seconds.
 const SPECS = {
   house: {
@@ -173,4 +183,4 @@ child.wait()
 sys.stdout.write(json.dumps({"code": child.returncode, "filler": out[:size] == b"f" * size, "after": out[size:].decode("utf8", "replace")}))
 `;
 
-module.exports = { fixture, outDir, matched, dir, paramsOf, FULL };
+module.exports = { garbled, fixture, outDir, matched, dir, paramsOf, FULL };

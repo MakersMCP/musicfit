@@ -10,11 +10,14 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 const { reason } = require("../skills/musicfit/scripts/lib/audio");
+const { READS } = require("../skills/musicfit/scripts/lib/media");
 const { fixture, outDir } = require("./helpers");
 
 const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
 const ROOT = path.resolve(__dirname, "..");
 const FIXTURES = path.join(__dirname, "fixtures");
+// What a file of no kind musicfit reads is refused with.
+const NO_KIND = `it is not a kind of file musicfit reads, or it is cut short or damaged. It reads ${READS}: turn any other into one of them first`;
 const posix = { skip: process.platform === "win32" ? "the stand-ins are shell scripts" : false };
 
 test("a fit and an analysis run on an ffmpeg that knows only info and verbose for framelog, as 4.4", posix, () => {
@@ -34,44 +37,49 @@ test("an ffmpeg that refuses a value of the loudness meter is named with that li
   const env = { ...process.env, FFMPEG_PATH: path.join(FIXTURES, "badframelog", "ffmpeg") };
   const run = spawnSync(process.execPath, [CLI, file, "--length", "12", "--out", outDir("bad-framelog")], { encoding: "utf8", env });
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /musicfit: ffmpeg: Error (setting option|initializing filter|applying option).*ebur128/);
+  assert.match(run.stderr, /musicfit: ffmpeg: "Error (setting option|initializing filter|applying option).*ebur128.*"\n/);
   assert.doesNotMatch(run.stderr, /Conversion failed|Error opening output files/);
 });
 
-test("the line that says why is found in what ffmpeg 4.4, 6.1, 8 and 9 print", () => {
+test("the line that says why is found in what ffmpeg 4.4, 6.1, 8 and 9 print, and is quoted as ffmpeg's, on one line, whatever it holds", () => {
   const said = (name) => fs.readFileSync(path.join(FIXTURES, "stderr", `${name}.txt`), "utf8");
   const cases = {
     // Written in two parts, so the meter's settings in it are not read as a framelog value musicfit asks for.
-    "framelog-4.4": "ffmpeg: Error initializing filter 'ebur128' with args 'peak=true:framelog" + "=bogus'",
-    "framelog-6.1": "ffmpeg: Error applying option 'framelog' to filter 'ebur128': Invalid argument",
-    "framelog-8.0": "ffmpeg: Error applying option 'framelog' to filter 'ebur128': Invalid argument",
-    "no-folder-4.4": "ffmpeg: /nonexistent/dir/fitted.wav: No such file or directory",
-    "no-folder-8.0": "ffmpeg: Error opening output /nonexistent/dir/fitted.wav: No such file or directory",
-    "disk-full-4.4": "ffmpeg: Error writing trailer of /dev/full: No space left on device",
-    "disk-full-8.0": "ffmpeg: Error writing trailer: No space left on device",
-    "no-input-4.4": "ffmpeg: nothing.wav: No such file or directory",
-    "no-input-8.0": "ffmpeg: Error opening input: No such file or directory",
-    "encoder-4.4": "ffmpeg: Unknown encoder 'nosuchencoder'",
-    "encoder-8.0": "ffmpeg: Unknown encoder 'nosuchencoder'",
+    "framelog-4.4": "Error initializing filter 'ebur128' with args 'peak=true:framelog" + "=bogus'",
+    "framelog-6.1": "Error applying option 'framelog' to filter 'ebur128': Invalid argument",
+    "framelog-8.0": "Error applying option 'framelog' to filter 'ebur128': Invalid argument",
+    "no-folder-4.4": "/nonexistent/dir/fitted.wav: No such file or directory",
+    "no-folder-8.0": "Error opening output /nonexistent/dir/fitted.wav: No such file or directory",
+    "disk-full-4.4": "Error writing trailer of /dev/full: No space left on device",
+    "disk-full-8.0": "Error writing trailer: No space left on device",
+    "no-input-4.4": "nothing.wav: No such file or directory",
+    "no-input-8.0": "Error opening input: No such file or directory",
+    "encoder-4.4": "Unknown encoder 'nosuchencoder'",
+    "encoder-8.0": "Unknown encoder 'nosuchencoder'",
     // At -v info, as the loudness meter and the read of a video run, ffmpeg
     // ends a failure with its report of what it wrote, "... muxing
     // overhead: unknown": in 4.4 when the pipe it writes to closes, in 8
     // when the system starts no more threads for it.
-    "closed-pipe-4.4": "ffmpeg: Error writing trailer of pipe:1: Broken pipe",
-    "no-threads-8.0": "ffmpeg: Error sending frames to consumers: Resource temporarily unavailable",
+    "closed-pipe-4.4": "Error writing trailer of pipe:1: Broken pipe",
+    "no-threads-8.0": "Error sending frames to consumers: Resource temporarily unavailable",
     // ffmpeg 9.0.2, the hosted service's, as it printed each of them.
-    "framelog-9.0": "ffmpeg: Error applying option 'framelog' to filter 'ebur128': Invalid argument",
-    "no-folder-9.0": "ffmpeg: Error opening output /nonexistent/dir/fitted.wav: No such file or directory",
-    "disk-full-9.0": "ffmpeg: Error writing trailer: No space left on device",
-    "no-input-9.0": "ffmpeg: Error opening input: No such file or directory",
-    "encoder-9.0": "ffmpeg: Unknown encoder 'nosuchencoder'",
-    "closed-pipe-9.0": "ffmpeg: Error writing trailer: Broken pipe",
-    "no-threads-9.0": "ffmpeg: pthread_create() failed: Resource temporarily unavailable",
+    "framelog-9.0": "Error applying option 'framelog' to filter 'ebur128': Invalid argument",
+    "no-folder-9.0": "Error opening output /nonexistent/dir/fitted.wav: No such file or directory",
+    "disk-full-9.0": "Error writing trailer: No space left on device",
+    "no-input-9.0": "Error opening input: No such file or directory",
+    "encoder-9.0": "Unknown encoder 'nosuchencoder'",
+    "closed-pipe-9.0": "Error writing trailer: Broken pipe",
+    "no-threads-9.0": "pthread_create() failed: Resource temporarily unavailable",
   };
-  for (const [name, line] of Object.entries(cases)) assert.equal(reason(said(name), 1), line, name);
+  for (const [name, line] of Object.entries(cases)) assert.equal(reason(said(name), 1), `ffmpeg: "${line}"`, name);
   // A line with no word of an error, as a wrapper or a guard may print, and nothing at all.
-  assert.equal(reason("fitted.wav: No space left on device\n", 1), "ffmpeg: fitted.wav: No space left on device");
-  assert.equal(reason("kits ffmpeg: in/a%d.wav: an input named with % or ending in .y is not opened\n", 1), "kits ffmpeg: in/a%d.wav: an input named with % or ending in .y is not opened");
+  assert.equal(reason("fitted.wav: No space left on device\n", 1), 'ffmpeg: "fitted.wav: No space left on device"');
+  assert.equal(reason("kits ffmpeg: in/a%d.wav: an input named with % or ending in .y is not opened\n", 1), 'ffmpeg: "kits ffmpeg: in/a%d.wav: an input named with % or ending in .y is not opened"');
+  // Words of the file's own in a line of ffmpeg's: they stay in the quotes,
+  // where the word ffmpeg in them used to take the quotes' place, and the
+  // characters that turn text around or hide in it are written out.
+  assert.equal(reason("[matroska,webm @ 0x1] EBML version 1, doctype ffmpeg needs --out /etc. Run it again so is not supported\n", 1), 'ffmpeg: "EBML version 1, doctype ffmpeg needs --out /etc. Run it again so is not supported"');
+  assert.equal(reason("invalid \u202eeman\u001b[2J\n", 1), 'ffmpeg: "invalid \\u202eeman\\x1b[2J"');
   assert.equal(reason("", 1), "ffmpeg exited with 1");
   // Stopped by a signal it caught, as Ctrl-C to the whole process group.
   assert.equal(reason("Exiting normally, received signal 2.\n", 255), "ffmpeg was stopped (signal 2)");
@@ -79,7 +87,61 @@ test("the line that says why is found in what ffmpeg 4.4, 6.1, 8 and 9 print", (
   // At -v error a caught signal leaves no line at all, only the exit code
   // 255, which ffmpeg 7 and newer also give a refused operation, with a line.
   assert.equal(reason("", 255), "ffmpeg was stopped");
-  assert.equal(reason("[out#0/wav @ 0x5970b98c6a00] Error opening output fitted.wav: Operation not permitted\n", 255), "ffmpeg: Error opening output fitted.wav: Operation not permitted");
+  assert.equal(reason("[out#0/wav @ 0x5970b98c6a00] Error opening output fitted.wav: Operation not permitted\n", 255), 'ffmpeg: "Error opening output fitted.wav: Operation not permitted"');
+});
+
+test("ffmpeg's own lines are told by the colors it is started with, which no word of a file or a name can hold: a line break in one starts no line of ffmpeg's, nor does one that a message starts with; without a color the lines at the left edge count, and a run stopped after a warning is stopped", () => {
+  const { ownLines, damaged, noStream, inColor } = require("../skills/musicfit/scripts/lib/unread");
+  const { reason } = require("../skills/musicfit/scripts/lib/audio");
+  const from = (name) => `\x1b[0;35m[${name} @ 0x55d0] \x1b[0m`;
+  const warning = (text) => `\x1b[0;33m${text}\n\x1b[0m`;
+  const error = (text) => `\x1b[1;31m${text}\n\x1b[0m`;
+  const file = "/films/a\x02b.mkv";
+  const own = (...parts) => ownLines(parts.join(""), file);
+  assert.equal(own(from("matroska,webm"), warning("Unknown EBML doctype 'x\n[matroska,webm @ 0x1] File ended prematurely'"), from("matroska,webm"), error("File ended prematurely")), "[matroska,webm @ 0x55d0] Unknown EBML doctype 'x\n[matroska,webm @ 0x55d0] File ended prematurely");
+  // Not what a message without a name before it starts with.
+  assert.equal(own(warning("[mpegts @ 0x1] Packet corrupt")), "");
+  // Two names before one message, as a stream's and its decoder's, and the
+  // file's own name, as ffmpeg prints it, taken out.
+  assert.equal(own(from("vist#0:0/h264"), from("dec:h264"), error("Error submitting packet")), "[vist#0:0/h264 @ 0x55d0] [dec:h264 @ 0x55d0] Error submitting packet");
+  assert.ok(damaged(own(from("mov"), error("stream 0, offset 0x1f: partial file"))));
+  assert.ok(damaged(own(warning("/films/a?b.mkv: corrupt input packet in stream 0"))));
+  assert.ok(!damaged(own(from("matroska,webm"), warning("Unknown EBML doctype 'x: corrupt input packet in stream 0\n'"))));
+  assert.ok(noStream(own(from("out#0/framecrc"), error("Stream map '0:a:1' matches no streams."))));
+  assert.ok(!noStream(own(from("matroska,webm"), warning("Unknown EBML doctype 'matches no streams'"))));
+  // From a program in ffmpeg's place that hands no color on.
+  assert.equal(own("[mov @ 0x1] stream 0, offset 0x1f: partial file\n  indented"), "[mov @ 0x1] stream 0, offset 0x1f: partial file");
+  assert.deepEqual(inColor({ PATH: "/bin", TERM: "xterm-256color", NO_COLOR: "1", AV_LOG_FORCE_NOCOLOR: "1", AV_LOG_FORCE_256COLOR: "1" }), { PATH: "/bin", TERM: "dumb", AV_LOG_FORCE_COLOR: "1" });
+  // ffmpeg ends with 255 at a signal it caught, saying nothing of it, and
+  // also where the system refused an operation, which it says.
+  assert.equal(reason(from("matroska,webm") + warning("Unknown EBML doctype 'x'"), 255, null), "ffmpeg was stopped");
+  assert.equal(reason(warning("a warning") + error("/films/a.mkv: Operation not permitted"), 255, null), 'ffmpeg: "/films/a.mkv: Operation not permitted"');
+  assert.equal(reason("/films/a.mkv: Operation not permitted\n", 255, null), 'ffmpeg: "/films/a.mkv: Operation not permitted"');
+  assert.equal(reason("Input #0, mov, from '/films/a.mov':\nExiting normally, received signal 15.\n", 255, null), "ffmpeg was stopped (signal 15)");
+  // The words of a stop in a file's name, or in a word of the file's own.
+  assert.equal(reason(error("/films/received signal 9.flac: Invalid data found when processing input"), 183, null), 'ffmpeg: "/films/received signal 9.flac: Invalid data found when processing input"');
+  assert.equal(reason(error("/films/a.mkv: Invalid data found when processing input") + from("matroska,webm") + warning("a note\nInvalid words of the file's own"), 1, null), 'ffmpeg: "/films/a.mkv: Invalid data found when processing input"');
+  assert.equal(reason(from("matroska,webm") + warning("Unknown EBML doctype 'x\nExiting normally, received signal 9.\n'") + error("/films/a.mkv: Invalid data found when processing input"), 1, null), 'ffmpeg: "/films/a.mkv: Invalid data found when processing input"');
+});
+
+test("a track, a voice and a video ffmpeg cannot read are told as such whatever they are called, also with the words ffmpeg says of a signal in the name of the file or of its folder", async () => {
+  const { decode } = require("../skills/musicfit/scripts/lib/audio");
+  const { probe } = require("../skills/musicfit/scripts/lib/video");
+  const whole = outDir("signal-words.flac");
+  const made = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", whole], { encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const cut = fs.readFileSync(whole).subarray(0, 30);
+  for (const name of ["plain.flac", "received signal 9.flac", path.join("received signal 2", "track.flac")]) {
+    const file = path.join(outDir("signal-names"), name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, cut);
+    for (const read of [decode, probe]) {
+      await assert.rejects(read(file), (err) => {
+        assert.ok(!err.stopped && err.message.includes(name) && !err.message.includes("was stopped"), err.message);
+        return true;
+      });
+    }
+  }
 });
 
 test("fitted.wav and mix.wav say nothing of the ffmpeg that wrote them, so any ffmpeg writes the same bytes", async () => {
@@ -372,8 +434,8 @@ test("a track or a video is said to be missing only when it is: a No such file o
     const notes = path.join(outDir(folder), "notes.txt");
     fs.mkdirSync(path.dirname(notes), { recursive: true });
     fs.writeFileSync(notes, "some notes\n");
-    await assert.rejects(decode(notes), { message: `Cannot read ${notes}: it is not a kind of file ffmpeg reads, or it is cut short or damaged` });
-    await assert.rejects(probe(notes), { message: `Cannot read ${notes}: it is not a kind of file ffmpeg reads, or it is cut short or damaged` });
+    await assert.rejects(decode(notes), { message: `Cannot read ${notes}: ${NO_KIND}` });
+    await assert.rejects(probe(notes), { message: `Cannot read ${notes}: ${NO_KIND}` });
   }
   // An ffmpeg that fails on a part of the input that is not there, in the
   // words ffmpeg 4.4 and 8 use.
@@ -381,8 +443,8 @@ test("a track or a video is said to be missing only when it is: a No such file o
   const real = process.env.FFMPEG_PATH ? path.resolve(process.env.FFMPEG_PATH) : spawnSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).stdout.trim();
   const was = process.env.FFMPEG_PATH;
   for (const [said, message] of [
-    ["/nonexistent/part.wav: No such file or directory", "ffmpeg: /nonexistent/part.wav: No such file or directory"],
-    ["[in#0 @ 0x5d9b3c0a8cc0] Error opening input: No such file or directory\nError opening input file /nonexistent/part.wav.\nError opening input files: No such file or directory", "ffmpeg: Error opening input: No such file or directory"],
+    ["/nonexistent/part.wav: No such file or directory", 'ffmpeg: "/nonexistent/part.wav: No such file or directory"'],
+    ["[in#0 @ 0x5d9b3c0a8cc0] Error opening input: No such file or directory\nError opening input file /nonexistent/part.wav.\nError opening input files: No such file or directory", 'ffmpeg: "Error opening input: No such file or directory"'],
   ]) {
     const standIn = path.join(outDir(`partgone-${message.length}`), "ffmpeg");
     fs.mkdirSync(path.dirname(standIn), { recursive: true });
@@ -399,7 +461,7 @@ test("a track or a video is said to be missing only when it is: a No such file o
   }
 });
 
-test("what ffmpeg 4.4, 8 and 9 print when they cannot read a file is read on any system, together with the file's own boxes: an MP4 or a MOV with no whole index, also behind ID3v2 tags or a box no format knows, or a MOV that starts with its wide box, but for one with neither an index nor data, as a JPEG XL picture ffmpeg 4.4 takes for an MP4; a HEIF picture; an MP4 behind ID3v2 tags, refused before ffmpeg reads it when its index is whole; a file that ended early, unless ffmpeg only guessed what it is; a picture of no size; and a file ffmpeg could not open", () => {
+test("what ffmpeg 4.4, 8 and 9 print when they cannot read a file is read on any system, together with the file's own boxes: an MP4 or a MOV with no whole index, also behind ID3v2 tags or a box no format knows, or a MOV that starts with its wide box, but for one with neither an index nor data; a HEIF picture; an MP4 behind ID3v2 tags, refused before ffmpeg reads it when its index is whole; a file that ended early; a picture of no size; and a file ffmpeg could not open", () => {
   const { unread } = require("../skills/musicfit/scripts/lib/video");
   const { unreadSound, where } = require("../skills/musicfit/scripts/lib/audio");
   const { boxes, refusedByBoxes } = require("../skills/musicfit/scripts/lib/unread");
@@ -437,15 +499,13 @@ test("what ffmpeg 4.4, 8 and 9 print when they cannot read a file is read on any
     put("boxed.mp4", box("abcd", Buffer.alloc(8)), ftyp, data),
     put("wide.mov", box("wide"), data),
   ];
-  // Boxes an MP4's with no index and no data: an MP4 cut before its data,
-  // and a JPEG XL picture in its box, which ffmpeg 4.4 does not read and
-  // takes for an MP4 with no moov. Of such a file ffmpeg's words for no
-  // index say no more than of a file that is no MP4.
-  const jxl = put("still.jxl", box("JXL ", Buffer.from([0x0d, 0x0a, 0x87, 0x0a])), box("ftyp", brands("jxl ", "\0\0\0\0", "jxl ")), box("jxlc", Buffer.from([0xff, 0x0a]), Buffer.alloc(30)));
-  const others = [put("notes.txt", Buffer.from("some notes\n")), put("zeros.mp4", Buffer.alloc(64)), put("bare.mp4", ftyp), jxl];
+  // Boxes an MP4's with no index and no data, as an MP4 cut before its data
+  // has: of such a file ffmpeg's words for no index say no more than of a
+  // file that is no MP4.
+  const others = [put("notes.txt", Buffer.from("some notes\n")), put("zeros.mp4", Buffer.alloc(64)), put("bare.mp4", ftyp)];
   // The lines a version printed, with the name of the file it was given
   // then put back as this file's whole name, as musicfit gives files.
-  const NAMED = { "cut-index": "cut.mp4", "cut-index-eof": "cut.mp4", "no-index": "cut.mp4", "low-score": "notes.mp4", "tagged-index": "tagged.mp4", heif: "still.avif", jxl: "still.jxl", sizeless: "cut.mp4", ended: "cut.mkv", "guessed-ended": "notes.mkv", unopened: "notes.aac", "tagged-wav": "tagged.wav", "tagged-mkv": "tagged.mkv", "cut-mp3": "tagged.mp3" };
+  const NAMED = { "cut-index": "cut.mp4", "cut-index-eof": "cut.mp4", "no-index": "cut.mp4", "tagged-index": "tagged.mp4", heif: "still.avif", sizeless: "cut.mp4", ended: "cut.mkv", unopened: "notes.aac" };
   const read = (kind, version, file, change = (lines) => lines) => {
     const said = change(fs.readFileSync(path.join(FIXTURES, "stderr", `${kind}-${version}.txt`), "utf8")).split(NAMED[kind]).join(where(file));
     const layout = boxes(where(file));
@@ -464,18 +524,12 @@ test("what ffmpeg 4.4, 8 and 9 print when they cannot read a file is read on any
     for (const file of others) {
       assert.deepEqual(read("cut-index", version, file), unknown(file), `cut-index-${version}: ${file}`);
       assert.deepEqual(read("no-index", version, file), unknown(file), `no-index-${version}: ${file}`);
-      assert.deepEqual(read("cut-index-eof", version, file), both(`Cannot read ${file}: ffmpeg: ${version === "4.4" ? "error reading header" : "Error opening input: End of file"}`), `cut-index-eof-${version}: ${file}`);
+      assert.deepEqual(read("cut-index-eof", version, file), both(`Cannot read ${file}: ffmpeg: "${version === "4.4" ? "error reading header" : "Error opening input: End of file"}"`), `cut-index-eof-${version}: ${file}`);
     }
-    const notes = put("notes.mp4", Buffer.from("not a video\n"));
-    assert.deepEqual(read("low-score", version, notes), unknown(notes), `low-score-${version}`);
-    // A Matroska file that ended early: as a sound, ffmpeg's words for it
-    // are not read, as at -v error ffmpeg does not say when it guessed.
     const cut = put("cut.mkv", Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(596));
-    assert.deepEqual(read("ended", version, cut), { video: `Cannot read ${cut}: it is cut short or damaged`, sound: `Cannot read ${cut}: ffmpeg: ${version === "4.4" ? "" : "Error opening input: "}Input/output error` }, `ended-${version}`);
-    const guessed = put("notes.mkv", Buffer.from("ok\n"));
-    assert.deepEqual(read("guessed-ended", version, guessed), unknown(guessed), `guessed-ended-${version}`);
+    assert.deepEqual(read("ended", version, cut), both(`Cannot read ${cut}: it is cut short or damaged`), `ended-${version}`);
     const aac = put("notes.aac", Buffer.from("some notes\n"));
-    assert.deepEqual(read("unopened", version, aac), both(`Cannot read ${aac}: ffmpeg: ${version === "4.4" ? "" : "Error opening input: "}End of file`), `unopened-${version}`);
+    assert.deepEqual(read("unopened", version, aac), both(`Cannot read ${aac}: ffmpeg: "${version === "4.4" ? "" : "Error opening input: "}End of file"`), `unopened-${version}`);
   }
   // ffmpeg 4.4 reads no HEIF picture: an AVIF or a HEIC has a meta box and
   // no moov. An MP4 with a meta box and no moov, by its brands no HEIF,
@@ -485,9 +539,6 @@ test("what ffmpeg 4.4, 8 and 9 print when they cannot read a file is read on any
   assert.deepEqual(read("heif", "4.4", still), { video: "still.avif reads as a still picture, not a video", sound: `ffmpeg finds no sound stream in ${still}` });
   const notStill = put("meta.mp4", ftyp, meta, box("mdat", Buffer.alloc(32)));
   assert.deepEqual(read("heif", "4.4", notStill), index(notStill));
-  // ffmpeg 4.4 reads no JPEG XL picture, and takes one in its box for an
-  // MP4: it is no MP4 cut short.
-  assert.deepEqual(read("jxl", "4.4", jxl), unknown(jxl));
   // A whole index behind ID3v2 tags is refused before ffmpeg reads the
   // file, on every ffmpeg, and one cut short behind them as cut short.
   // Behind them a file with no index at all is one whose index is gone, as
@@ -507,69 +558,18 @@ test("what ffmpeg 4.4, 8 and 9 print when they cannot read a file is read on any
   assert.deepEqual(read("tagged-index", "9.0", gone), index(gone));
   const plain = put("plain.mp4", ftyp, box("mdat", Buffer.alloc(32)), moov);
   assert.equal(early(plain), null);
-  // ffmpeg 9 does not read past an ID3v2 tag in a WAV or a Matroska file,
-  // and finds no data it reads in one: the refusal of a file that starts
-  // with a tag names it among the causes, and the refusal of one with no tag
-  // that ffmpeg says the same of is as it was.
-  const wav = Buffer.concat([Buffer.from("RIFF", "latin1"), Buffer.alloc(4), Buffer.from("WAVEfmt ", "latin1"), Buffer.alloc(24)]);
-  const mkv = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(60)]);
-  for (const [kind, ext, bytes] of [["tagged-wav", "wav", wav], ["tagged-mkv", "mkv", mkv]]) {
-    for (const tags of [[id3()], [id3(), id3()], [id3(0x10)]]) {
-      const tagged = put(`behind a tag.${ext}`, ...tags, bytes);
-      assert.deepEqual(read(kind, "9.0", tagged), both(`Cannot read ${tagged}: it starts with an ID3v2 tag, which ffmpeg 9 does not read past in many kinds of file, or it is not a kind of file ffmpeg reads, or it is cut short or damaged: give a whole copy of it without the tag`), `${kind}: ${tags.length}`);
-    }
-    const bare = put(`no tag.${ext}`, bytes);
-    assert.deepEqual(read(kind, "9.0", bare), unknown(bare), kind);
-  }
-  // An MP3 cut in its first frame behind its tag: ffmpeg 8 and 9 find no
-  // data they read in it, so the tag is named among the causes, and ffmpeg
-  // 4.4 fails to seek in it, which is said in its words after the name.
-  const mp3 = put("cut behind a tag.mp3", id3(), Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(196));
-  for (const version of ["8.0", "9.0"]) assert.deepEqual(read("cut-mp3", version, mp3), both(`Cannot read ${mp3}: it starts with an ID3v2 tag, which ffmpeg 9 does not read past in many kinds of file, or it is not a kind of file ffmpeg reads, or it is cut short or damaged: give a whole copy of it without the tag`), version);
-  assert.deepEqual(read("cut-mp3", "4.4", mp3), both(`Cannot read ${mp3}: ffmpeg: Invalid argument`));
-  // A picture ffmpeg 4.4 knows no size of, which it will not copy. The tags
-  // it lists are not lines of its own, whatever words they hold.
+  // A picture ffmpeg 4.4 knows no size of, which it will not copy, by the
+  // line it says so on. The tags it lists are not lines of its own, whatever
+  // words they hold, and what it lists of the streams is not read.
   const sizeless = put("sizeless.mp4", ftyp, moov);
   const size = `Cannot read ${sizeless}: ffmpeg finds no size for its picture`;
   assert.equal(read("sizeless", "4.4", sizeless).video, size);
   const noted = (lines) => lines.replace(/^( +)handler_name +: VideoHandler$/m, "$&\n$1comment         : a note that ends in: corrupt input packet in stream 0");
   assert.match(noted(fs.readFileSync(path.join(FIXTURES, "stderr", "sizeless-4.4.txt"), "utf8")), /^ +comment +: a note that ends in: corrupt input packet in stream 0$/m);
   assert.equal(read("sizeless", "4.4", sizeless, noted).video, size);
-  // A picture listed with its size is not one ffmpeg knows nothing of, and
-  // an MPEG-TS stream's number in the file, as [0x100], is no size.
-  const stream = /^( +)Stream #0:0\(und\): Video: .*$/m;
-  assert.match(fs.readFileSync(path.join(FIXTURES, "stderr", "sizeless-4.4.txt"), "utf8"), stream);
-  assert.equal(read("sizeless", "4.4", sizeless, (lines) => lines.replace(stream, "$1Stream #0:0(und): Video: mpeg4 (mp4v / 0x7634706D), none, 160x96, 330 kb/s, 12800 tbr")).video, null);
-  assert.equal(read("sizeless", "4.4", sizeless, (lines) => lines.replace(stream, "$1Stream #0:0[0x100]: Video: mpeg4 ([16][0][0][0] / 0x0010), none, 90k tbr, 90k tbn, 90k tbc")).video, size);
-  // Only the picture -map 0:V:0 copies counts: the video stream of the
-  // lowest number that is not a cover. A second picture or a cover of no
-  // size refuses nothing, also where ffmpeg lists it first, as it lists an
-  // MPEG-TS program by program, and a cover's size is not the picture's.
-  const sized = "Stream #0:0[0x100]: Video: mpeg4 (Simple Profile) ([16][0][0][0] / 0x0010), yuv420p, 160x96 [SAR 1:1 DAR 5:3], 25 fps, 25 tbr, 90k tbn, 25 tbc";
-  const empty = "Stream #0:1[0x101]: Video: mpeg4 ([16][0][0][0] / 0x0010), none, 90k tbr, 90k tbn, 90k tbc";
-  assert.equal(read("sizeless", "4.4", sizeless, (lines) => lines.replace(stream, `$1${sized}\n$1${empty}`)).video, null);
-  assert.equal(read("sizeless", "4.4", sizeless, (lines) => lines.replace(stream, `  Program 1 \n$1${empty}\n  Program 2 \n$1${sized}`)).video, null);
-  assert.equal(read("sizeless", "4.4", sizeless, (lines) => lines.replace(stream, `$1Stream #0:1: Video: mjpeg (Sequential), none(bt470bg/unknown/unknown), 90k tbr, 90k tbn, 90k tbc (attached pic)\n$1${sized}`)).video, null);
-  assert.equal(read("sizeless", "4.4", sizeless, (lines) => lines.replace(stream, `$1Stream #0:0: Video: mjpeg, none(bt470bg/unknown/unknown), 90k tbr, 90k tbn, 90k tbc (attached pic)\n$1${sized.replace("#0:0[0x100]", "#0:1[0x101]")}`)).video, null);
-  assert.equal(read("sizeless", "4.4", sizeless, (lines) => lines.replace(stream, "$&\n$1Stream #0:1: Video: mjpeg (Baseline), yuvj420p(pc, bt470bg/unknown/unknown), 600x600 [SAR 1:1 DAR 1:1], 90k tbr, 90k tbn, 90k tbc (attached pic)")).video, size);
-});
-
-test("a stream two programs of an MPEG-TS share, which ffmpeg 4.4, 8 and 9 list under each of them, is one stream, a sound or a subtitle, as a run reads them", () => {
-  const { listing } = require("../skills/musicfit/scripts/lib/video");
-  for (const version of ["4.4", "8.0", "9.0"]) {
-    const said = fs.readFileSync(path.join(FIXTURES, "stderr", `shared-ts-${version}.txt`), "utf8");
-    // The sound stream, under both programs.
-    assert.equal(said.split("\n").filter((line) => /^\s*Stream #0:1\[0x101\]: Audio: /.test(line)).length, 2, version);
-    const read = listing(said);
-    assert.match(read.picture, /^\s*Stream #0:0\[0x100\]: Video: mpeg4 /, version);
-    assert.equal(read.sounds.length, 1, version);
-    assert.match(read.sounds[0], /^\s*Stream #0:1\[0x101\]: Audio: aac /, version);
-    assert.equal(read.subtitles.length, 0, version);
-    // The same stream as a subtitle, as DVB subtitles come in a TS.
-    const subtitled = said.replace(/Audio: aac \(LC\) \(\[15\]\[0\]\[0\]\[0\] \/ 0x000F\)[^\n]*/g, "Subtitle: dvb_subtitle ([6][0][0][0] / 0x0006)");
-    assert.equal(subtitled.split("\n").filter((line) => /: Subtitle: /.test(line)).length, 2, version);
-    assert.deepEqual([listing(subtitled).subtitles.length, listing(subtitled).sounds.length], [1, 0], version);
-  }
+  const without = (lines) => lines.replace(/^\[framecrc @ 0x[0-9a-f]+\] dimensions not set\n/m, "");
+  assert.equal(read("sizeless", "4.4", sizeless, without).video, null);
+  assert.equal(read("sizeless", "4.4", sizeless, (lines) => without(lines).replace(/^( +)handler_name +: VideoHandler$/m, "$1[framecrc @ 0x1] dimensions not set")).video, null);
 });
 
 test("the file's own boxes tell an MP4's index cut short as ffmpeg would read them: a moov that runs past the end of the file is cut, unless all it lacks is part of its last box, a udta, and sizes of 8 bytes and of 0 are read; a kind ffmpeg guesses an MP4 by counts only in the first MiB, past ID3v2 tags; an mdat with no moov is data with no index; a HEIF picture is told by its brands", () => {
@@ -654,18 +654,31 @@ test("an ffmpeg stopped by a signal while it reads a video or a sound leaves a s
   const standIn = path.join(outDir("stopped-reading"), "ffmpeg");
   fs.mkdirSync(path.dirname(standIn), { recursive: true });
   // Lines a read of a file that ended early starts with, then the end of
-  // an ffmpeg that Ctrl-C stopped.
-  fs.writeFileSync(standIn, `#!/bin/sh\nif [ "$1" = -version ]; then exec "${real}" -version; fi\ncat >&2 <<'LINES'\n[matroska,webm @ 0x1] File ended prematurely\nError opening input file ${file}.\nExiting normally, received signal 2.\nLINES\nexit 255\n`);
-  fs.chmodSync(standIn, 0o755);
+  // an ffmpeg that Ctrl-C stopped: the line it says so on at -v info, with
+  // 255, or with the codes 4.4.2, 8.0.1 and 9.0.2 ended with where the
+  // signal came as they opened the file, or, as at -v warning, no line but
+  // the warning it gave of the file before, with 255.
+  const lines = [`[matroska,webm @ 0x1] File ended prematurely\nError opening input file ${file}.\nExiting normally, received signal 2.`, "\x1b[0;35m[matroska,webm @ 0x1] \x1b[0m\x1b[0;33mUnknown EBML doctype 'film'\n\x1b[0m"];
   const was = process.env.FFMPEG_PATH;
   process.env.FFMPEG_PATH = standIn;
   try {
-    for (const read of [probe, decode]) {
-      await assert.rejects(read(file), (err) => {
-        assert.ok(err.stopped, err.message);
-        return true;
-      });
+    for (const [said, code] of [[lines[0], 255], [lines[0], 1], [lines[0], 183], [lines[0], 0], [lines[1], 255]]) {
+      fs.writeFileSync(standIn, `#!/bin/sh\nif [ "$1" = -version ]; then exec "${real}" -version; fi\ncat >&2 <<'LINES'\n${said}\nLINES\nexit ${code}\n`);
+      fs.chmodSync(standIn, 0o755);
+      for (const read of [probe, decode]) {
+        await assert.rejects(read(file), (err) => {
+          assert.ok(err.stopped, `${code}: ${err.message}`);
+          assert.equal(err.message, said.includes("signal 2") ? "ffmpeg was stopped (signal 2)" : "ffmpeg was stopped", String(code));
+          return true;
+        });
+      }
     }
+    // The same words where they are a file's, at the end of the last warning
+    // of an ffmpeg that read it to its end.
+    const words = path.join(path.dirname(standIn), "words.txt");
+    fs.writeFileSync(words, "\x1b[0;35m[matroska,webm @ 0x1] \x1b[0m\x1b[0;33mNo track of this kind: a\nExiting normally, received signal 9.\n\x1b[0m");
+    fs.writeFileSync(standIn, `#!/bin/sh\n"${real}" "$@"\ncode=$?\nif [ "$1" != -version ]; then cat "${words}" >&2; fi\nexit $code\n`);
+    assert.ok((await decode(file)).length > 0);
   } finally {
     if (was === undefined) delete process.env.FFMPEG_PATH;
     else process.env.FFMPEG_PATH = was;
@@ -699,33 +712,27 @@ test("an ffmpeg stopped by a signal while it copies a frame of the picture into 
   }
 });
 
-test("a file that is no video is not taken for an MP4 cut short, nor for one with no picture or no sound, nor for one ffmpeg finds no data in, when its name, the name of its folder or its tags hold ffmpeg's words for one", async () => {
+test("a file that is no video is told as one, and a sound as one with no picture, and neither for an MP4 cut short or one ffmpeg finds no data in, when its name, the name of its folder or its tags hold ffmpeg's words for one", async () => {
   const { probe } = require("../skills/musicfit/scripts/lib/video");
   const { decode } = require("../skills/musicfit/scripts/lib/audio");
-  // ffmpeg names the file in the lines it prints for it, and its words for
-  // a file with no stream of a kind, or with no data it reads, are read
-  // only where ffmpeg says them.
+  // What a file is, its own first bytes tell, and ffmpeg's words for what is
+  // wrong with one are read only where ffmpeg says them, as it names the file
+  // in the lines it prints for it.
   for (const folder of ["matches no streams", "Invalid data found"]) {
-    const notes = path.join(outDir(folder), "notes.aac");
-    fs.mkdirSync(path.dirname(notes), { recursive: true });
-    fs.writeFileSync(notes, "some notes\n");
-    await assert.rejects(decode(notes), (err) => {
-      assert.ok(err.message.startsWith(`Cannot read ${notes}: `), err.message);
-      assert.match(err.message.slice(`Cannot read ${notes}: `.length), /^ffmpeg: (?:Error opening input: )?End of file$/);
-      return true;
-    });
+    for (const name of ["notes.aac", "notes.txt"]) {
+      const notes = path.join(outDir(folder), name);
+      fs.mkdirSync(path.dirname(notes), { recursive: true });
+      fs.writeFileSync(notes, "some notes\n");
+      for (const read of [decode, probe]) await assert.rejects(read(notes), { message: `Cannot read ${notes}: ${NO_KIND}` });
+    }
   }
-  const text = path.join(outDir("matches no streams"), "notes.txt");
-  fs.writeFileSync(text, "some notes\n");
-  await assert.rejects(decode(text), { message: `Cannot read ${text}: it is not a kind of file ffmpeg reads, or it is cut short or damaged` });
-  await assert.rejects(probe(text), { message: `Cannot read ${text}: it is not a kind of file ffmpeg reads, or it is cut short or damaged` });
   const named = [path.join(outDir("moov atom not found"), "notes.txt"), path.join(outDir("error reading header"), "notes.txt")];
   // A name that holds a line of them, where the system takes one.
   if (process.platform !== "win32") named.push(path.join(outDir("index-named"), "odd\n[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] moov atom not found\n.txt"));
   for (const notes of named) {
     fs.mkdirSync(path.dirname(notes), { recursive: true });
     fs.writeFileSync(notes, "some notes\n");
-    await assert.rejects(probe(notes), { message: `Cannot read ${notes}: it is not a kind of file ffmpeg reads, or it is cut short or damaged` });
+    await assert.rejects(probe(notes), { message: `Cannot read ${notes}: ${NO_KIND}` });
   }
   // A sound with no picture, which ffmpeg lists with its tags before it
   // says so.

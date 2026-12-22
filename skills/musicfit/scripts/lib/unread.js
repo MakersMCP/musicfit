@@ -13,8 +13,9 @@ const fs = require("node:fs");
 // of the file, a Matroska or WebM file that stops in the middle.
 const DAMAGED = [
   /^\[[^\]\n]+\] (?:Packet corrupt\b|File ended prematurely\b|stream \d+, offset 0x[0-9a-f]+: partial file\b|corrupt input packet in stream \d+)/m,
-  // ffmpeg 4.4 starts this one with the file's name.
-  /: corrupt input packet in stream \d+\s*$/m,
+  // ffmpeg 4.4 starts this one with the file's name, which ownLines() takes
+  // out.
+  /^: corrupt input packet in stream \d+\s*$/m,
 ];
 const damaged = (lines) => DAMAGED.some((line) => line.test(lines));
 
@@ -58,11 +59,25 @@ const MOST = 10000;
 // named pipe would make it: a pipe, a device or a folder, which states no
 // size or cannot be read, tells nothing.
 function boxes(at) {
-  const layout = { mp4: false, tagged: false, index: null, data: false, picture: false };
   const { O_RDONLY, O_NONBLOCK = 0 } = fs.constants;
   let fd;
   try {
     fd = fs.openSync(at, O_RDONLY | O_NONBLOCK);
+  } catch {
+    return { ...NO_BOXES };
+  }
+  try {
+    return boxesIn(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// The same of a file open as `fd`.
+const NO_BOXES = { mp4: false, tagged: false, index: null, data: false, picture: false };
+function boxesIn(fd) {
+  const layout = { ...NO_BOXES };
+  try {
     const end = fs.fstatSync(fd).size;
     const head = Buffer.alloc(16);
     const read = (from) => fs.readSync(fd, head, 0, head.length, from);
@@ -99,12 +114,10 @@ function boxes(at) {
     layout.picture = layout.mp4 && heif && meta && layout.index === null;
     if (!layout.mp4 || layout.index !== null) layout.data = false;
     if (!layout.mp4) layout.index = null;
-    return layout;
   } catch {
-    return layout;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
+    // What was read before it says what it can.
   }
+  return layout;
 }
 
 // The brands an ftyp box from `from` to `to` names: its major brand, and
@@ -134,18 +147,50 @@ function onlyTags(fd, from, last, end) {
   return false;
 }
 
+// ffmpeg is started with its colors on (inColor()), which it else gives a
+// terminal alone, and as in a terminal of 16 colors, as it writes other
+// codes for one of 256: every message it prints at -v warning or -v error
+// then starts with a color code, and the "[name @ 0x...] " before one has a
+// color of its own. No word of a file or of a name it prints in a message
+// can hold such a code, as it prints an escape character in them as a ?. So
+// a line break in a file's tag, in the kind it gives for itself or its
+// picture, or in the path it names, starts a line with no code, where that
+// line read as
+// one of ffmpeg's own and had a whole file refused as cut short.
+const COLOR = /\x1b\[[\d;]*m/g;
+const COLORED = /^(?:\x1b\[0m)?\x1b\[\d;3\dm/m;
+const OWN = /^(?:\x1b\[0m)?(?:(?:\x1b\[\d;3\dm\[[^\x1b\]]*\] \x1b\[0m)+|\x1b\[\d;3\dm(?!\[))/;
+const FAILURE = /\x1b\[[14];31m/;
+const inColor = (env) => {
+  const colored = { ...env, AV_LOG_FORCE_COLOR: "1", TERM: "dumb" };
+  for (const name of ["AV_LOG_FORCE_NOCOLOR", "AV_LOG_FORCE_256COLOR", "NO_COLOR"]) delete colored[name];
+  return colored;
+};
+// What ffmpeg printed, `said`, without its colors.
+const plain = (said) => String(said).replace(COLOR, "");
+// Whether it says that something failed, by the color of an error; with no
+// color in it, as from a program in ffmpeg's place that hands none on,
+// whether it says anything.
+const failure = (said) => (COLORED.test(said) ? FAILURE : /\S/).test(said);
+
 // ffmpeg's own lines in what it printed, `said`, for a file it was given as
-// `at`: the ones that start at the left edge, with that name taken out, as
-// a name may hold a line of ffmpeg's words. The streams and the tags it
-// lists are indented.
-function ownLines(said, at) {
-  return said
-    .split(at)
-    .join("")
+// `at`, if any, without their colors and with that name taken out, as
+// ffmpeg prints it, a control character in it as a ?, or `mark` in its
+// place. With no color in what it printed, the ones that start at the left
+// edge: the streams and the tags ffmpeg lists are indented.
+function ownLines(said, at = "", mark = "") {
+  const own = COLORED.test(said) ? OWN : /^(?!\s)/;
+  const name = at.replace(/[\x01-\x07\x0e-\x1f]/g, "?");
+  return (name ? said.split(name).join(mark) : said)
     .split("\n")
-    .filter((line) => !/^\s/.test(line))
+    .filter((line) => own.test(line))
+    .map(plain)
     .join("\n");
 }
+
+// Whether ffmpeg's own lines say that a stream asked for is not there.
+const NO_STREAM = /^(?:\[[^\]\n]+\] )?Stream map '[^'\n]*' matches no streams\b/m;
+const noStream = (own) => NO_STREAM.test(own);
 
 // What ffmpeg's lines for a file with no whole index, on its own lines
 // `own`, say of the file its boxes, `layout`, lay out (see boxes()): null
@@ -183,29 +228,19 @@ function refusedByBoxes(file, layout) {
   return null;
 }
 
-// The refusal of a file ffmpeg found no data it could read in: it says so
-// of a kind of file it does not read, and of one it knows that is cut short
-// or damaged in its first bytes alike.
-const unknown = (file) => new Error(`Cannot read ${file}: it is not a kind of file ffmpeg reads, or it is cut short or damaged`);
-
-// The same refusal of a file that starts with an ID3v2 tag, by its boxes,
-// `layout` (see boxes()), with the tag among its causes: ffmpeg 9 does not
-// read past such a tag in a WAV, an AIFF, a CAF, a Matroska, a WebM, an AVI
-// or an ASF file, which ffmpeg 4.4 and 8 read whole, and ffmpeg 8 and 9
-// find no data in an MP3 cut in its first frames, behind the tag an MP3
-// most often has.
-const noData = (file, layout) => (layout.tagged ? new Error(`Cannot read ${file}: it starts with an ID3v2 tag, which ffmpeg 9 does not read past in many kinds of file, or it is not a kind of file ffmpeg reads, or it is cut short or damaged: give a whole copy of it without the tag`) : unknown(file));
+// The refusal of a file that starts as one of a kind musicfit reads (see
+// tell() in media.js) and in which ffmpeg finds no data it can read: it says
+// so of a form of that kind it does not read, and of a file cut short or
+// damaged after its first bytes alike.
+const noData = (file) => new Error(`Cannot read ${file}: it is not a kind of file ffmpeg reads, or it is cut short or damaged`);
 
 // Whether ffmpeg says it could not open the file it was given as `at`:
 // ffmpeg 6.1 and newer name it in "Error opening input file <file>.", and
 // 4.4 to 6.0 start the line that says why with it.
-function unopened(said, at) {
-  const lines = `\n${said}`;
-  return lines.includes(`\nError opening input file ${at}.`) || lines.includes(`\n${at}: `);
-}
+const unopened = (said, at) => /^(?:Error opening input file \0\.|\0: )/m.test(ownLines(said, at, "\0"));
 
-// What ffmpeg printed with the name `at` taken out, also where 4.4 to 6.0
+// ffmpeg's own lines with the name `at` taken out, also where 4.4 to 6.0
 // start a line with it, so that the line that says why names no path.
-const unnamed = (said, at) => said.split(`${at}: `).join("").split(at).join("");
+const unnamed = (said, at) => ownLines(said, at, "\0").replace(/\0(?:: )?/g, "");
 
-module.exports = { DAMAGED, damaged, boxes, ownLines, noIndex, indexError, refusedByBoxes, unknown, noData, unopened, unnamed };
+module.exports = { DAMAGED, damaged, boxes, boxesIn, inColor, plain, failure, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed };

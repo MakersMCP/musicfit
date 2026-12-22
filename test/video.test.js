@@ -11,12 +11,15 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 const { decode, measureFile } = require("../skills/musicfit/scripts/lib/audio");
+const { READS } = require("../skills/musicfit/scripts/lib/media");
 const { voice, writeWav } = require("./synth");
 const { fixture, dir } = require("./helpers");
 
 const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
 const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
 const RATE = 48000;
+// What a file of no kind musicfit reads is refused with.
+const NO_KIND = `it is not a kind of file musicfit reads, or it is cut short or damaged. It reads ${READS}: turn any other into one of them first`;
 // The option that keeps the frames a filter leaves at their own times, as
 // the test's own ffmpeg takes it: -fps_mode on ffmpeg 5.1 and newer, as
 // ffmpeg 9 no longer takes -vsync, and -vsync on ffmpeg 4.4, which has no
@@ -812,7 +815,7 @@ test("a video that cannot take the fit is refused before any work, and no folder
   const cases = [
     [fixture("house").file, /musicfit: ffmpeg finds no picture in house\.wav to lay the music under\n$/],
     [at("nothing.mp4"), /musicfit: Cannot read .*nothing\.mp4: no such file\n$/],
-    [text, /musicfit: Cannot read .*notes\.txt: it is not a kind of file ffmpeg reads, or it is cut short or damaged\n$/],
+    [text, new RegExp(`musicfit: Cannot read .*notes\\.txt: ${NO_KIND}\\n$`)],
     [still, /musicfit: still\.png reads as a still picture, not a video\n$/],
     [prores, /musicfit: prores\.mov's picture is prores, which an MP4 cannot hold without encoding it again: give --video an H\.264 or HEVC copy of it\n$/],
     [film("film14", { seconds: 14 }), /musicfit: "film14\.mp4" is 14\.00 s long \(350 frames at 25 fps\) and --length is 12\.00 s: give --length 14, or 350f\n$/],
@@ -1135,7 +1138,7 @@ test("an MP4 or a MOV cut short inside its index is said to be, wherever in the 
   refused(wide);
 });
 
-test("a video ffmpeg finds cut short as it opens it is said to be, and one ffmpeg only guessed the kind of is not: a Matroska file cut after 600 bytes, also in folders named with ffmpeg's words, an MPEG-TS whose picture ffmpeg knows no size of where it stops, an FLV whose head that gives the size is zeroed, an AVI cut where its frames start, three bytes of text named .mkv, and text named .aac, which ffmpeg cannot open", () => {
+test("a video ffmpeg finds cut short as it opens it is said to be: a Matroska file cut after 600 bytes, also in folders named with ffmpeg's words, and an FLV whose head that gives the size is zeroed; an AVI cut where its frames start is told as one ffmpeg cannot read, and an MPEG-TS cut before its first five packets, three bytes of text named .mkv and text named .aac as no kind of file musicfit reads", () => {
   const cut = (from, name, size) => {
     fs.mkdirSync(path.dirname(at(name)), { recursive: true });
     fs.writeFileSync(at(name), fs.readFileSync(from).subarray(0, size));
@@ -1148,18 +1151,17 @@ test("a video ffmpeg finds cut short as it opens it is said to be, and one ffmpe
   assert.ok(frames > 0, avi);
   fs.writeFileSync(at("notes.mkv"), "ok\n");
   fs.writeFileSync(at("notes.aac"), "some notes\n");
-  const unknown = "it is not a kind of file ffmpeg reads, or it is cut short or damaged";
+  const noKind = new RegExp(`^${NO_KIND}$`);
   const noSize = /^ffmpeg finds no size for its picture$/;
   const cases = [
     [cut(mkv, "cut-600.mkv", 600), /^it is cut short or damaged$/],
     [cut(mkv, path.join("detected only with low score", "cut-600.mkv"), 600), /^it is cut short or damaged$/],
     [cut(mkv, path.join("Invalid data found", "cut-600.mkv"), 600), /^it is cut short or damaged$/],
-    [cut(ts, "cut-600.ts", 600), noSize],
-    [cut(avi, "cut-at-frames.avi", frames), new RegExp(`^${unknown}$`)],
-    [at("notes.mkv"), new RegExp(`^${unknown}$`)],
-    // ffmpeg's words, which differ from one version to the next.
-    [at("notes.aac"), /^ffmpeg: (?:Error opening input: )?End of file$/],
-    [cut(at("notes.aac"), path.join("Invalid data found", "notes.aac"), 100), /^ffmpeg: (?:Error opening input: )?End of file$/],
+    [cut(avi, "cut-at-frames.avi", frames), /^it is not a kind of file ffmpeg reads, or it is cut short or damaged$/],
+    [cut(ts, "cut-600.ts", 600), noKind],
+    [at("notes.mkv"), noKind],
+    [at("notes.aac"), noKind],
+    [cut(at("notes.aac"), path.join("Invalid data found", "notes.aac"), 100), noKind],
   ];
   // An FLV of H.264, which gives its picture's size in a packet at its head,
   // zeroed there: ffmpeg 4.4 will not copy a picture of no size, and 8 and
@@ -1355,7 +1357,7 @@ test("a Matroska film damaged where it lists its tracks, which ffmpeg then lists
   }
 });
 
-test("a video ffmpeg cannot copy into an MP4 for another reason than its picture's size is named before ffmpeg's words for it, on every ffmpeg: a MOV whose picture's MPEG-4 headers, which give its size, are damaged, so ffmpeg lists the picture with its pixels and no size", () => {
+test("a video whose picture ffmpeg lists with its pixels and no size is refused as one ffmpeg finds no size for, on every ffmpeg: a MOV whose picture's MPEG-4 headers, which give its size, are damaged", () => {
   const bytes = Buffer.from(fs.readFileSync(film("film12-sound-mov", { sound: effects(), ext: "mov" })));
   // The headers start at the picture's first start code in its esds box,
   // in the moov, where the picture's track comes first.
@@ -1369,9 +1371,7 @@ test("a video ffmpeg cannot copy into an MP4 for another reason than its picture
   const out = at("refused-damaged-setup");
   const run = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", damaged, "--video-sound", "keep", "--out", out]);
   assert.equal(run.status, 1, run.stderr);
-  const lines = run.stderr.split("\n").filter(Boolean);
-  assert.equal(lines.length, 1, run.stderr);
-  assert.ok(lines[0].startsWith(`musicfit: Cannot read ${damaged}: ffmpeg: `), run.stderr);
+  assert.equal(run.stderr, `musicfit: Cannot read ${damaged}: ffmpeg finds no size for its picture\n`);
   assert.ok(!fs.existsSync(out));
 });
 
@@ -1386,18 +1386,13 @@ test("a HEIF picture, as an AVIF or a HEIC is, reads as a still picture, also on
   assert.equal(track.stderr.split("\n").filter(Boolean).pop(), `musicfit: ffmpeg finds no sound stream in ${avif}`);
 });
 
-test("a JPEG XL picture in its box is never taken for an MP4 cut short: where ffmpeg reads JPEG XL it reads as a still picture with no sound stream, and where it does not, as ffmpeg 4.4 takes it for an MP4 with no moov, it is a file ffmpeg does not read, as the video, the track and the voice", () => {
+test("a JPEG XL picture in its box, which ffmpeg 4.4 takes for an MP4 with no moov, is no kind of file musicfit reads, as the video, the track and the voice, on every ffmpeg", () => {
   const jxl = at("still.jxl");
   fs.copyFileSync(path.join(__dirname, "fixtures", "still.jxl"), jxl);
-  const reads = /^\s*D\S*\s+jpegxl_pipe\b/m.test(spawnSync(FFMPEG, ["-hide_banner", "-demuxers"], { encoding: "utf8" }).stdout);
-  const unknown = `musicfit: Cannot read ${jxl}: it is not a kind of file ffmpeg reads, or it is cut short or damaged`;
-  const video = cli([fixture("house").file, "--length", "12", "--video", jxl, "--out", at("refused-still-jxl")]);
-  assert.equal(video.status, 1, video.stderr);
-  assert.equal(video.stderr, `${reads ? "musicfit: still.jxl reads as a still picture, not a video" : unknown}\n`);
-  for (const [i, args] of [[jxl, "--length", "12"], [fixture("house").file, "--length", "12", "--voice", jxl]].entries()) {
+  for (const [i, args] of [[fixture("house").file, "--length", "12", "--video", jxl], [jxl, "--length", "12"], [fixture("house").file, "--length", "12", "--voice", jxl]].entries()) {
     const run = cli([...args, "--out", at(`still-jxl-${i}`)]);
     assert.equal(run.status, 1, run.stderr);
-    assert.equal(run.stderr.split("\n").filter(Boolean).pop(), reads ? `musicfit: ffmpeg finds no sound stream in ${jxl}` : unknown, args.join(" "));
+    assert.equal(run.stderr, `musicfit: Cannot read ${jxl}: ${NO_KIND}\n`);
   }
 });
 
@@ -1435,123 +1430,44 @@ test("a whole MP4 or M4A behind an ID3v2 tag is refused on every ffmpeg, as the 
   assert.equal(fit.status, 0, fit.stderr);
 });
 
-test("a WAV or a Matroska file behind an ID3v2 tag is read whole where ffmpeg reads past the tag, as 4.4 and 8 do, and where it does not, as 9 does not, it is refused with the tag named among the causes, as the track, the voice and the video; an MP3 cut in its first frames behind the tag is refused so on every ffmpeg", () => {
-  const behind = (file) => `musicfit: Cannot read ${file}: it starts with an ID3v2 tag, which ffmpeg 9 does not read past in many kinds of file, or it is not a kind of file ffmpeg reads, or it is cut short or damaged: give a whole copy of it without the tag`;
-  // The README and SKILL.md say so in the same words.
-  for (const doc of ["README.md", path.join("skills", "musicfit", "SKILL.md")]) {
-    const text = fs.readFileSync(path.join(__dirname, "..", doc), "utf8");
-    assert.ok(text.includes("ffmpeg 9 does not read past such a tag in many kinds of file, WAV, AIFF, CAF, Matroska, WebM, AVI and ASF among them"), doc);
-    assert.ok(text.includes("a whole copy without the tag"), doc);
-    // And that an MP3 cut in its first frames behind its tag may be refused
-    // in ffmpeg's own words, as 4.4 refuses it.
-    assert.ok(text.includes("or in its first frames after an ID3v2 tag, can"), doc);
-  }
-  assert.ok(fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").includes("which ffmpeg 4.4 and 8 can read whole behind one such tag."));
-  const tagged = (from, name) => {
-    fs.writeFileSync(at(name), Buffer.concat([id3(), fs.readFileSync(from)]));
-    return at(name);
-  };
+test("a WAV, a Matroska or an ASF file behind one or more ID3v2 tags is read whole on every ffmpeg, as the track, the voice and the video, though ffmpeg 9 reads past no tag there and 4.4 and 8 take one behind two tags for a bare MPEG-4 picture with no sound; an MP3 cut in its first frame behind its tag is no kind of file musicfit reads", () => {
   const { file: house } = fixture("house");
-  const song = tagged(house, "tagged song.wav");
-  const film12 = tagged(film("film12-house-mkv", { sound: house, ext: "mkv" }), "tagged film.mkv");
-  const runs = [
-    [song, [song, "--length", "10"]],
-    [song, [house, "--length", "10", "--voice", song]],
-    [song, [house, "--length", "12", "--video", song]],
-    [film12, [film12, "--length", "10"]],
-    [film12, [house, "--length", "10", "--voice", film12]],
-    [film12, [house, "--length", "12", "--hit", "8", "--video", film12, "--video-sound", "drop"]],
-  ];
-  for (const [i, [file, args]] of runs.entries()) {
-    const out = at(`behind-a-tag-${i}`);
-    const run = cli([...args, "--out", out]);
-    if (/Invalid data found/.test(said(file))) {
-      assert.equal(run.status, 1, run.stderr);
-      assert.equal(run.stderr.split("\n").filter(Boolean).pop(), behind(file), args.join(" "));
-      assert.ok(!fs.existsSync(out), args.join(" "));
-    } else if (args.includes("--video") && path.extname(file) === ".wav") {
-      assert.equal(run.status, 1, run.stderr);
-      assert.equal(run.stderr, "musicfit: ffmpeg finds no picture in tagged song.wav to lay the music under\n");
-    } else {
-      assert.equal(run.status, 0, `${args.join(" ")}: ${run.stderr}`);
+  const asf = at("film12-sound.asf");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-i", effects(), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "mpeg4", "-q:v", "6", "-c:a", "wmav2", "-b:a", "128k", "-t", "12", "-f", "asf", asf]);
+  const mkv = film("film12-sound-mkv", { sound: effects(), ext: "mkv" });
+  for (const [n, tags] of [[id3()], [id3(0x10, true), id3()]].entries()) {
+    const behind = (from, name) => {
+      const file = at(`${n + 1} ${name}`);
+      fs.writeFileSync(file, Buffer.concat([...tags, fs.readFileSync(from)]));
+      return file;
+    };
+    const song = behind(house, "tagged song.wav");
+    const run = (args, name) => {
+      const out = at(`tagged-${n}-${name}`);
+      const ran = cli([...args, "--out", out]);
+      assert.equal(ran.status, 0, `${args.join(" ")}: ${ran.stderr}`);
+      return { out, stdout: ran.stdout };
+    };
+    // The very track: the same fit of it, byte for byte.
+    const { out } = run([song, "--length", "12", "--hit", "8"], "track");
+    assert.ok(fs.readFileSync(path.join(out, "fitted.wav")).equals(plain().wav), `${tags.length} tags`);
+    run([house, "--length", "10", "--voice", song], "voice");
+    for (const [name, from] of [["film.mkv", mkv], ["film.asf", asf]]) {
+      const film = behind(from, `tagged ${name}`);
+      const fit = run([house, "--length", "12", "--hit", "8", "--video", film, "--video-sound", "keep"], name);
+      assert.ok(fit.stdout.includes(`video.mp4 is ${path.basename(film)} with the music and its own sound`), fit.stdout);
+      assert.deepEqual(packets(path.join(fit.out, "video.mp4")), packets(from), name);
     }
   }
-  // An MP3 cut in its first frames, behind its tag, which every ffmpeg
-  // reads past in an MP3: where ffmpeg finds no data it reads in it, as 8
-  // and 9 do, the tag is named among the causes as well, and ffmpeg 4.4,
-  // which fails to seek in it, is quoted after the file's name.
   if (/\blibmp3lame\b/.test(spawnSync(FFMPEG, ["-hide_banner", "-encoders"], { encoding: "utf8" }).stdout)) {
     const mp3 = at("tag-source.mp3");
     ffmpeg(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12", "-c:a", "libmp3lame", mp3]);
     const cut = at("cut tagged.mp3");
     fs.writeFileSync(cut, Buffer.concat([id3(), fs.readFileSync(mp3).subarray(0, 200)]));
-    const none = /Invalid data found/.test(said(cut));
     for (const [i, args] of [[cut, "--length", "10"], [house, "--length", "10", "--voice", cut]].entries()) {
       const run = cli([...args, "--out", at(`cut-behind-a-tag-${i}`)]);
       assert.equal(run.status, 1, run.stderr);
-      const line = run.stderr.split("\n").filter(Boolean).pop();
-      if (none) assert.equal(line, behind(cut), args.join(" "));
-      else assert.ok(line.startsWith(`musicfit: Cannot read ${cut}: ffmpeg: `), line);
-    }
-  }
-});
-
-test("a Matroska film behind two ID3v2 tags, which ffmpeg 4.4 and 8 can take for a bare MPEG-4 picture with no sound, goes on with none of its own sound as the README's Limits say, or is refused with the tag named where ffmpeg finds no data it reads in it, as 9 does, and an ASF film behind two tags can also read as another length and be refused with that length to use, which SKILL.md has an assistant ask the user about first, on every ffmpeg", () => {
-  const another = {
-    "README.md": "so a video can read as another length than its own and be refused with that length to use,",
-    [path.join("skills", "musicfit", "SKILL.md")]: "a video can then read as another length than its own and be refused with that length to use, so before you pass on a length a refusal gives, ask the user whether the video is that long.",
-  };
-  for (const [doc, length] of Object.entries(another)) {
-    const text = fs.readFileSync(path.join(__dirname, "..", doc), "utf8");
-    assert.ok(text.includes("ffmpeg 4.4 and 8 can take a file for another kind, as an AVI, an ASF or a Matroska film for a bare MPEG-4 picture with no sound"), doc);
-    assert.ok(text.includes(length), doc);
-    assert.ok(text.includes("a copy without the tags"), doc);
-  }
-  const behind = (file) => `musicfit: Cannot read ${file}: it starts with an ID3v2 tag, which ffmpeg 9 does not read past in many kinds of file, or it is not a kind of file ffmpeg reads, or it is cut short or damaged: give a whole copy of it without the tag`;
-  const twice = at("tagged twice.mkv");
-  fs.writeFileSync(twice, Buffer.concat([id3(), id3(), fs.readFileSync(film("film12-sound-mkv", { sound: effects(), ext: "mkv" }))]));
-  const none = /Invalid data found/.test(said(twice));
-  if (!none) assert.match(said(twice), /detected only with low score/);
-  const { file } = fixture("house");
-  const video = cli([file, "--length", "12", "--hit", "8", "--video", twice, "--video-sound", "keep", "--out", at("tagged-twice-fit")]);
-  if (none) {
-    assert.equal(video.status, 1, video.stderr);
-    assert.equal(video.stderr.split("\n").filter(Boolean).pop(), behind(twice));
-  } else {
-    assert.equal(video.status, 0, video.stderr);
-    assert.ok(video.stdout.includes("video.mp4 is tagged twice.mkv with the music (ffmpeg reads no sound of its own in it)"), video.stdout);
-  }
-  const track = cli([twice, "--length", "10", "--out", at("tagged-twice-track")]);
-  assert.equal(track.status, 1, track.stderr);
-  assert.equal(track.stderr.split("\n").filter(Boolean).pop(), none ? behind(twice) : `musicfit: ffmpeg finds no sound stream in ${twice}`);
-  // An ASF film of 12 s behind two tags. Taken for a bare MPEG-4 picture,
-  // its bytes give the picture's times, so it can read as another length,
-  // and the refusal then offers that length. The ffmpeg under test makes
-  // the film here, so the test holds that length on 8.0.1 alone, which
-  // reads the one it makes as 248.80 s long: 4.4.2 reads the one 8.0.1
-  // makes so too, but the one it makes as 12 s long, and that one goes on
-  // with none of its own sound. ffmpeg 9 finds no data in it. Any other
-  // outcome fails.
-  const asf = at("film12-sound.asf");
-  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-i", effects(), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "mpeg4", "-q:v", "6", "-c:a", "wmav2", "-b:a", "128k", "-t", "12", "-f", "asf", asf]);
-  const asfTwice = at("tagged twice.asf");
-  fs.writeFileSync(asfTwice, Buffer.concat([id3(), id3(), fs.readFileSync(asf)]));
-  const asfVideo = cli([file, "--length", "12", "--hit", "8", "--video", asfTwice, "--video-sound", "keep", "--out", at("tagged-twice-asf-fit")]);
-  if (/Invalid data found/.test(said(asfTwice))) {
-    assert.equal(asfVideo.status, 1, asfVideo.stderr);
-    assert.equal(asfVideo.stderr.split("\n").filter(Boolean).pop(), behind(asfTwice));
-  } else {
-    assert.match(said(asfTwice), /detected only with low score/);
-    // Taken for another kind, it never fits as the film it is.
-    assert.ok(!asfVideo.stdout.includes("with the music and its own sound"), asfVideo.stdout);
-    const length = /^musicfit: "tagged twice\.asf" is (\d+\.\d\d) s long\b.* and --length is 12\.00 s: give --length (\d+(?:\.\d+)?)\b/m.exec(asfVideo.stderr);
-    if (length) {
-      assert.equal(asfVideo.status, 1, asfVideo.stderr);
-      assert.ok(Math.abs(Number(length[1]) - 12) > 0.04, asfVideo.stderr);
-      assert.ok(Math.abs(Number(length[2]) - Number(length[1])) < 0.01, asfVideo.stderr);
-    } else {
-      assert.equal(asfVideo.status, 0, asfVideo.stderr);
-      assert.ok(asfVideo.stdout.includes("video.mp4 is tagged twice.asf with the music (ffmpeg reads no sound of its own in it)"), asfVideo.stdout);
+      assert.equal(run.stderr, `musicfit: Cannot read ${cut}: ${NO_KIND}\n`);
     }
   }
 });
@@ -1801,7 +1717,8 @@ test("a video's own sound is read on its timeline only up to two seconds past th
   // system has no memory to start ffmpeg with.
   assert.equal(require("../skills/musicfit/scripts/lib/video").PAST, 2);
   const audio = fs.readFileSync(path.join(__dirname, "..", "skills", "musicfit", "scripts", "lib", "audio.js"), "utf8");
-  assert.ok(audio.includes('ENOMEM: "not enough memory. ') && audio.includes("musicfit could not start ffmpeg: ${SHORT[error.code]}."));
+  const errors = fs.readFileSync(path.join(__dirname, "..", "skills", "musicfit", "scripts", "lib", "errors.js"), "utf8");
+  assert.ok(errors.includes('ENOMEM: "not enough memory. ') && audio.includes("musicfit could not start ffmpeg: ${SHORT[error.code]}."));
   for (const doc of ["README.md", path.join("skills", "musicfit", "SKILL.md")]) {
     const text = fs.readFileSync(path.join(__dirname, "..", doc), "utf8");
     assert.ok(text.includes("a voice, which is read to its end even where it runs on past the fit, unless it is the video's own sound:"), doc);
@@ -2222,96 +2139,166 @@ test("a whole video whose name or tags hold the words ffmpeg prints for a damage
   assert.equal(run.status, 0, run.stderr);
 });
 
-test("a whole video whose name or a tag's key holds a line like ffmpeg's for a picture of no size fits on every ffmpeg, as such a line words a refusal only where ffmpeg fails on the picture, and one like a picture of another kind is taken for the picture's, as the README's Limits say", () => {
-  const whole = film("film12", {});
-  // ffmpeg prints a tag's key as it is, so a key that holds a line break
-  // makes a line of its own, here before the picture's own.
-  const line = "    Stream #0:0: Video: h264, none";
-  const keyed = at("keyed.mp4");
-  ffmpeg(["-i", whole, "-c", "copy", "-movflags", "use_metadata_tags", "-metadata", `note\n${line}=x`, keyed]);
-  assert.ok(said(keyed).includes(`\n${line}: x\n`), said(keyed));
-  const videos = [keyed];
-  // A name that holds such a line, where the system takes one.
-  if (process.platform !== "win32") {
-    const named = at(`odd\n${line}.mp4`);
-    fs.copyFileSync(whole, named);
-    videos.push(named);
-  }
-  for (const [i, video] of videos.entries()) {
-    const out = at(`keyed-fit-${i}`);
-    const run = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", video, "--out", out]);
-    assert.equal(run.status, 0, `${video}: ${run.stderr}`);
-    assert.deepEqual(packets(path.join(out, "video.mp4")), packets(video), video);
-  }
-  // A line that reads like a picture of another kind is taken for the
-  // picture's, as the README's Limits say: as HEVC, which video.mp4 tags
-  // hvc1, so the copy of this MPEG-4 picture into it fails, and nothing is
-  // written.
-  assert.ok(fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").includes("its picture can be taken for another kind, so that the run fails as it writes `video.mp4`, and its sound and subtitle streams can be counted wrong."));
-  const hevc = at("keyed hevc.mp4");
-  ffmpeg(["-i", whole, "-c", "copy", "-movflags", "use_metadata_tags", "-metadata", "note\n    Stream #0:0: Video: hevc (Main), yuv420p, 160x96=x", hevc]);
-  const out = at("keyed-hevc-fit");
-  const run = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", hevc, "--out", out]);
-  assert.equal(run.status, 1, run.stderr);
-  assert.ok(!fs.existsSync(out), run.stderr);
-});
-
-test("a whole video whose name, a folder on its path, or the key or the value of one of its tags holds a line break and then words like ffmpeg's own can be refused as cut short or damaged or as one musicfit made, go on with none of its own sound, or have its sound and subtitle streams counted wrong, as the README's Limits and SKILL.md say, on every ffmpeg", () => {
-  assert.ok(fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").includes("- A video whose name, a folder on its path, or the key or the value of one of its tags holds a line break can be read as another video than it is: ffmpeg prints names and tags among its own lines, so what follows a line break in them can read as a line of ffmpeg's own. A whole video can then be refused as cut short or damaged, or as one musicfit made, its own sound can be left out as one ffmpeg reads none of, its picture can be taken for another kind, so that the run fails as it writes `video.mp4`, and its sound and subtitle streams can be counted wrong. Rename the file or the folder, or give a copy without such tags.\n"));
-  assert.ok(fs.readFileSync(path.join(__dirname, "..", "skills", "musicfit", "SKILL.md"), "utf8").includes("- A video whose name, a folder on its path, or the key or the value of one of its tags holds a line break can be read as another video than it is, as ffmpeg prints names and tags among its own lines: a whole one can be refused as cut short or damaged, or as one musicfit made, or go on with none of its own sound. When the path holds a line break, ask the user to rename the file or the folder; when it holds none and the user says the video plays whole, has sound of its own or was not made by musicfit, ask for a copy without its tags.\n"));
-  // A whole film whose own sound is two sound effects, which fits with them.
+test("a whole video is read as the video it is whatever its name, a folder on its path, or the key or the value of one of its tags holds, a line break and then a line like one of ffmpeg's own among them, on every ffmpeg: it is not refused as cut short, as one of no size or as one musicfit made, its picture is copied, its own sound is kept, and no stream is counted that it does not have", () => {
   const whole = film("film25", { sound: effects() });
-  const fit = (video, out) => cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", video, "--video-sound", "keep", "--out", at(out)]);
-  const plainRun = fit(whole, "line-break-whole-fit");
-  assert.equal(plainRun.status, 0, plainRun.stderr);
-  assert.ok(plainRun.stdout.includes("video.mp4 is film25.mp4 with the music and its own sound"), plainRun.stdout);
   // ffmpeg prints a tag's key as it is, and again under the output it
   // writes, so what follows a line break in it starts a line of its own.
-  const keyed = (name, key) => {
+  const keyed = (name, key, value = "x") => {
     const file = at(name);
-    ffmpeg(["-i", whole, "-map", "0", "-c", "copy", "-movflags", "use_metadata_tags", "-metadata", `${key}=x`, file]);
+    ffmpeg(["-i", whole, "-map", "0", "-c", "copy", "-movflags", "use_metadata_tags", "-metadata", `${key}=${value}`, file]);
     return file;
   };
-  // Refused as cut short or damaged, by a line like ffmpeg's for a broken packet.
-  const corrupt = keyed("keyed corrupt.mp4", "note\n[mov,mp4,m4a,3gp,3g2,mj2 @ 0x5a5a] Packet corrupt (stream 0, dts 0).");
-  const refused = fit(corrupt, "keyed-corrupt-fit");
-  assert.equal(refused.status, 1, refused.stderr);
-  assert.equal(refused.stderr, `musicfit: Cannot read ${corrupt}: it is cut short or damaged (ffmpeg could read 300 frames, 12.00 s)\n`);
-  // Refused as one musicfit made, by a line like the comment it writes.
-  const made = at("keyed made.mp4");
-  ffmpeg(["-i", whole, "-map", "0", "-c", "copy", "-movflags", "use_metadata_tags", "-metadata", "a\n  comment=musicfit 1.0.0: a fitted track laid under this picture", made]);
-  const taken = fit(made, "keyed-made-fit");
-  assert.equal(taken.status, 1, taken.stderr);
-  assert.equal(taken.stderr, 'musicfit: "keyed made.mp4" is a video musicfit made, so its own sound has a fitted track in it already: give --video the video it was made from, or --video-sound drop to leave that sound out\n');
-  // With none of its own sound, by a line like the one that starts ffmpeg's
-  // output: a tag's key, a sound stream's language, which ffmpeg prints in
-  // that stream's line, the file's name and a folder on its path.
-  const silent = [keyed("keyed output.mp4", "note\nOutput #0, mp4, to 'x.mp4':")];
+  const videos = [
+    // A picture of no size, and one of another kind, which would be tagged hvc1.
+    keyed("keyed none.mp4", "note\n    Stream #0:0: Video: h264, none"),
+    keyed("keyed hevc.mp4", "note\n    Stream #0:0: Video: hevc (Main), yuv420p, 160x96"),
+    keyed("keyed corrupt.mp4", "note\n[mov,mp4,m4a,3gp,3g2,mj2 @ 0x5a5a] Packet corrupt (stream 0, dts 0)."),
+    keyed("keyed sizeless.mp4", "note\n[framecrc @ 0x5a5a] dimensions not set"),
+    keyed("keyed made.mp4", "a\n  comment", "musicfit 1.0.0: a fitted track laid under this picture"),
+    keyed("keyed a made.mp4", "a\ncomment", "musicfit 1.0.0: a fitted track laid under this picture"),
+    keyed("valued made.mp4", "a", "x\ncomment=musicfit 1.0.0: a fitted track laid under this picture"),
+    keyed("keyed output.mp4", "note\nOutput #0, mp4, to 'x.mp4':"),
+    keyed("keyed sounds.mp4", "note\n    Stream #0:7: Audio: aac (LC), 48000 Hz, stereo, fltp"),
+    keyed("keyed subtitles.mp4", "note\n    Stream #0:7: Subtitle: mov_text"),
+  ];
+  assert.ok(said(videos[0]).includes("\n    Stream #0:0: Video: h264, none: x\n"), said(videos[0]));
+  // A sound stream's language, which ffmpeg prints in that stream's line.
   const language = at("language output.mkv");
   ffmpeg(["-i", whole, "-map", "0", "-c", "copy", "-metadata:s:a:0", "language=eng\nOutput #0, null, to 'pipe:':", language]);
-  silent.push(language);
+  videos.push(language);
+  // A chapter and a stream with musicfit's own words as their comment, which
+  // stands in the file's own tags of a video musicfit made.
+  const marks = at("marks.txt");
+  fs.writeFileSync(marks, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=5000\ntitle=one\ncomment=musicfit 1.0.0: a fitted track laid under this picture\n");
+  const chapter = at("chapter made.mkv");
+  ffmpeg(["-i", whole, "-i", marks, "-map", "0", "-map_chapters", "1", "-c", "copy", "-metadata:s:v:0", "comment=musicfit 1.0.0: a fitted track laid under this picture", chapter]);
+  assert.match(said(chapter), /Chapter[^]*comment +: musicfit 1\.0\.0/i);
+  videos.push(chapter);
+  // Names of the file and of its folder, where the system takes such ones.
   if (process.platform !== "win32") {
-    const named = at("odd\nOutput #0.mp4");
-    fs.copyFileSync(whole, named);
-    const folder = at("dir\nOutput #0");
-    fs.mkdirSync(folder, { recursive: true });
-    fs.copyFileSync(whole, path.join(folder, "film.mp4"));
-    silent.push(named, path.join(folder, "film.mp4"));
+    for (const name of ["odd\nOutput #0.mp4", "odd\n    Stream #0:0: Video: h264, none.mp4", path.join("dir\nOutput #0", "film.mp4")]) {
+      fs.mkdirSync(path.dirname(at(name)), { recursive: true });
+      fs.copyFileSync(whole, at(name));
+      videos.push(at(name));
+    }
   }
-  for (const [i, video] of silent.entries()) {
-    const run = fit(video, `line-break-silent-fit-${i}`);
+  for (const [i, video] of videos.entries()) {
+    const out = at(`line-break-fit-${i}`);
+    const run = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", video, "--video-sound", "keep", "--out", out]);
     assert.equal(run.status, 0, `${video}: ${run.stderr}`);
-    // The summary names the video on one line, a line break in its name as ?.
-    assert.ok(run.stdout.includes(`video.mp4 is ${path.basename(video).replace(/\n/g, "?")} with the music (ffmpeg reads no sound of its own in it)`), `${video}: ${run.stdout}`);
+    assert.ok(run.stdout.includes(`video.mp4 is ${path.basename(video).replace(/\n/g, "?")} with the music and its own sound`), `${video}: ${run.stdout}`);
+    assert.doesNotMatch(run.stdout, /sound streams|subtitle stream/, video);
+    assert.deepEqual(packets(path.join(out, "video.mp4")), packets(whole), video);
+    assert.equal(cuesOf(out).video.sound, "keep", video);
   }
-  // A sound and a subtitle stream it does not have, by lines like the ones
-  // ffmpeg lists streams with.
-  const sounds = fit(keyed("keyed sounds.mp4", "note\n    Stream #0:7: Audio: aac (LC), 48000 Hz, stereo, fltp"), "keyed-sounds-fit");
-  assert.equal(sounds.status, 0, sounds.stderr);
-  assert.ok(sounds.stdout.includes("keyed sounds.mp4 has 2 sound streams and only the first is read"), sounds.stdout);
-  const subtitles = fit(keyed("keyed subtitles.mp4", "note\n    Stream #0:7: Subtitle: mov_text"), "keyed-subtitles-fit");
-  assert.equal(subtitles.status, 0, subtitles.stderr);
-  assert.ok(subtitles.stdout.includes("keyed subtitles.mp4 has a subtitle stream, which is not in video.mp4."), subtitles.stdout);
+});
+
+test("a whole file whose own words, which ffmpeg prints in a warning of its own, hold a line break and then a line like one of ffmpeg's is not taken for one cut short, on every ffmpeg: the kind a Matroska file names a second time, the kind of a picture in an ID3v2 tag before an MPEG-TS, and that of a FLAC's cover", async () => {
+  const { probe } = require("../skills/musicfit/scripts/lib/video");
+  const { decode } = require("../skills/musicfit/scripts/lib/audio");
+  const whole = film("film25", { sound: effects() });
+  const words = (name) => Buffer.from(`x\n[${name} @ 0x5a5a] File ended prematurely`, "latin1");
+  const u32 = (n) => Buffer.from([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+  // The Matroska's head is its id, its length in a byte and its elements,
+  // DocType (4282) among them: one more of those at its end.
+  const plain = at("words.mkv");
+  ffmpeg(["-i", whole, "-map", "0", "-c", "copy", plain]);
+  const mkv = fs.readFileSync(plain);
+  const end = 5 + (mkv[4] & 0x7f);
+  const kind = words("matroska,webm");
+  const head = Buffer.concat([mkv.subarray(5, end), Buffer.from([0x42, 0x82, 0x80 | kind.length]), kind]);
+  assert.ok(head.length < 127);
+  const twice = at("words twice.mkv");
+  fs.writeFileSync(twice, Buffer.concat([mkv.subarray(0, 4), Buffer.from([0x80 | head.length]), head, mkv.subarray(end)]));
+  // An ID3v2.4 tag with a picture (APIC) of that kind, before an MPEG-TS.
+  const ts = at("words.ts");
+  ffmpeg(["-i", whole, "-map", "0", "-c:v", "mpeg2video", "-q:v", "6", "-c:a", "copy", "-f", "mpegts", ts]);
+  const picture = Buffer.concat([Buffer.from([0]), words("mpegts"), Buffer.from([0, 3, 0]), Buffer.from("data")]);
+  const frame = Buffer.concat([Buffer.from("APIC"), Buffer.from([0, 0, 0, picture.length, 0, 0]), picture]);
+  const tagged = at("words tagged.ts");
+  fs.writeFileSync(tagged, Buffer.concat([Buffer.from("ID3"), Buffer.from([4, 0, 0, 0, 0, 0, frame.length]), frame, fs.readFileSync(ts)]));
+  // A FLAC's blocks, each its kind in a byte and its length in three: a
+  // picture (6) of that kind after the first, whose length is 34.
+  const sound = at("words.flac");
+  ffmpeg(["-f", "lavfi", "-i", "sine=f=330:r=48000:d=2", "-c:a", "flac", sound]);
+  const flac = fs.readFileSync(sound);
+  const cover = Buffer.concat([u32(3), u32(words("flac").length), words("flac"), u32(0), u32(1), u32(1), u32(24), u32(0), u32(4), Buffer.from("data")]);
+  const covered = at("words covered.flac");
+  fs.writeFileSync(covered, Buffer.concat([flac.subarray(0, 42), Buffer.from([6, 0, 0, cover.length]), cover, flac.subarray(42)]));
+  // On each version of ffmpeg one of them at least has that line on
+  // stderr, at the left edge.
+  const printed = [twice, tagged].map((file) => said(file)).join("\n");
+  assert.match(printed, /^\[\S+ @ 0x5a5a\] File ended prematurely/m);
+  for (const [file, like] of [[twice, plain], [tagged, ts]]) {
+    const [one, other] = [await probe(file), await probe(like)];
+    assert.deepEqual([one.frames, one.seconds, one.sounds], [other.frames, other.seconds, other.sounds], file);
+    assert.ok(one.frames > 0);
+  }
+  assert.equal((await decode(covered)).length, (await decode(sound)).length);
+  // Cut short, such a file is told as one all the same.
+  const cut = at("words cut.mkv");
+  const all = fs.readFileSync(twice);
+  fs.writeFileSync(cut, all.subarray(0, Math.floor(all.length * 0.6)));
+  // In a terminal of any kind, and where the environment asks for no color.
+  const names = ["TERM", "NO_COLOR", "AV_LOG_FORCE_NOCOLOR", "AV_LOG_FORCE_256COLOR"];
+  const was = names.map((name) => process.env[name]);
+  const set = (values) => {
+    names.forEach((name, i) => {
+      if (values[i] === undefined) delete process.env[name];
+      else process.env[name] = values[i];
+    });
+  };
+  try {
+    for (const values of [["dumb"], ["xterm-256color"], ["xterm", "1"], ["xterm", undefined, "1"], ["xterm", undefined, undefined, "1"], []]) {
+      set(values);
+      await assert.rejects(probe(cut), { message: /: it is cut short or damaged \(ffmpeg could read \d+ frames, / }, String(values));
+    }
+  } finally {
+    set(was);
+  }
+});
+
+test("a file's own words that ffmpeg repeats in a warning never read as a file it could not finish, nor as a full disk", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
+  const run = (out, fail) => spawnSync(process.execPath, [CLI, fixture("house").file, "--length", "12", "--hit", "8", "--video", film("mute"), "--out", at(out)], { encoding: "utf8", env: { ...process.env, FFMPEG_PATH: path.join(__dirname, "fixtures", "repeats", "ffmpeg"), MUSICFIT_TEST_FAIL: fail } });
+  const well = run("repeats-fit", "");
+  assert.equal(well.status, 0, well.stderr);
+  assert.deepEqual(packets(path.join(at("repeats-fit"), "video.mp4")), packets(film("mute")));
+  const failed = run("repeats-failed", "1");
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Unknown EBML doctype 'x"/);
+  assert.doesNotMatch(failed.stderr, /disk is full|No space left/);
+});
+
+test("video.mp4 carries nothing of the video but its picture and its sound: no title, place, time or other tag of the file or of a stream, no chapter and no timecode, while the turn a phone's picture is shown with stays, on every ffmpeg", () => {
+  const notes = at("private.txt");
+  fs.writeFileSync(notes, ";FFMETADATA1\ntitle=SECRET title\nartist=SECRET artist\nlocation=+41.0082+028.9784/\ncomment=SECRET comment\ncreation_time=2026-01-02T03:04:05Z\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=6000\ntitle=SECRET first\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=6000\nEND=12000\ntitle=SECRET second\n");
+  const source = at("private.mov");
+  ffmpeg(["-i", film("film25", { sound: effects() }), "-i", notes, "-map", "0", "-map_metadata", "1", "-map_chapters", "1", "-c", "copy", "-movflags", "use_metadata_tags", "-metadata:s:v:0", "handler_name=SECRET handler", "-metadata:s:v:0", "timecode=01:02:03:04", "-metadata:s:a:0", "language=tur", "-metadata:s:a:0", "handler_name=SECRET sound", source]);
+  // The matrix a phone writes for a picture held upright, in the first
+  // track's header: a quarter turn.
+  const turn = Buffer.alloc(36);
+  turn.writeInt32BE(0x10000, 4);
+  turn.writeInt32BE(-0x10000, 12);
+  turn.writeInt32BE(96 << 16, 24);
+  turn.writeInt32BE(0x40000000, 32);
+  const matrix = (bytes) => {
+    const at = bytes.indexOf("tkhd", 0, "latin1") + 44;
+    return bytes.subarray(at, at + 36);
+  };
+  const bytes = fs.readFileSync(source);
+  turn.copy(matrix(bytes));
+  fs.writeFileSync(source, bytes);
+  const before = said(source);
+  for (const word of ["SECRET title", "SECRET first", "SECRET handler", "01:02:03:04", "2026-01-02", "(tur)"]) assert.ok(before.includes(word), `${word}: ${before}`);
+  const out = at("private-fit");
+  const run = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", source, "--video-sound", "keep", "--out", out]);
+  assert.equal(run.status, 0, run.stderr);
+  const video = fs.readFileSync(path.join(out, "video.mp4"));
+  const after = said(path.join(out, "video.mp4"));
+  for (const word of ["SECRET", "+41.0082", "2026-01-02", "01:02:03:04", "timecode", "Chapter", "tmcd", "(tur)"]) assert.ok(!after.includes(word) && !video.includes(word), `${word}: ${after}`);
+  assert.match(after, /comment\s+: musicfit /);
+  assert.deepEqual(matrix(video).subarray(0, 20), turn.subarray(0, 20));
+  assert.deepEqual(packets(path.join(out, "video.mp4")), packets(source));
 });
 
 test("FIT.md writes every name from outside as text on one line, never as Markdown of its own: the track's in its heading, the video's in its sentences and its warnings, and the out folder's in the note of the files a run removed, each with its line breaks and controls as ? and its Markdown escaped, in a fit and in an analysis", { skip: process.platform === "win32" ? "Windows names take no line break" : false }, () => {

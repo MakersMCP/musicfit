@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs the ffmpeg on PATH, except that before the call that writes video.mp4
+# it prints a warning as ffmpeg does, in its colors, which repeats a kind a
+# Matroska file gives for itself; that kind holds lines that read as ffmpeg's
+# own for a disk that filled. With $MUSICFIT_TEST_FAIL set the call then fails.
+for arg do
+  last=$arg
+done
+case $last in
+  *video.mp4)
+    printf "\033[0;35m[matroska,webm @ 0x1] \033[0m\033[0;33mUnknown EBML doctype 'x\nError writing trailer of %s: No space left on device\n[out#0/mp4 @ 0x1] Error writing trailer: No space left on device\n'\n\033[0m" "$last" >&2
+    [ -z "$MUSICFIT_TEST_FAIL" ] || exit 1
+    ;;
+esac
+exec ffmpeg "$@"

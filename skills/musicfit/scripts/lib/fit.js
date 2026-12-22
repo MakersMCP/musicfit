@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { RATE, decode, encodeWav, measure, measureFile, ready, quoted, where } = require("./audio");
+const { tell } = require("./media");
 const { probe, fits, ownSound, pastEnd, encodeAac, mux, mark, fpsText, PAST } = require("./video");
 const { RATE: ANALYSIS_RATE } = require("./analyze");
 const { analyzeInThread } = require("./thread");
@@ -80,7 +81,8 @@ const seconds = (spans) => spans.reduce((sum, [from, to]) => sum + (to - from), 
 const ADDRESS = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 // Every input is looked at before any work, and one that is not there, is
-// a folder or may not be read is refused by its name. ffmpeg 8 says "Error
+// a folder, a pipe or a device, may not be read, or is of no kind musicfit
+// reads (see tell() in media.js) is refused by its name. ffmpeg 8 says "Error
 // opening input: Permission denied" and names the file only on the line
 // after it, one of the closing lines reason() in audio.js leaves out, so
 // the run could not tell the track from the voice or the video. The out
@@ -129,6 +131,7 @@ function files(track, options) {
       throw refused(name, err);
     }
   }
+  for (const name of inputs) tell(cut(name), where(name));
   // With room for what the run makes in it.
   const dir = outDir(track, options);
   const size = Buffer.byteLength(path.resolve(dir));

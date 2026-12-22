@@ -73,10 +73,12 @@ switch as true or false. On the command line -- ends the options: the
 word after it is the track, also one whose name starts with a dash.
 
 Times are seconds unless they end in f: frames at --fps, or with --video and
-no --fps at the video's frame rate. The track can be any file ffmpeg reads,
-a video's sound included, but a file, not an address. Needs Node 22 or
-newer and ffmpeg 4.4 or newer; set FFMPEG_PATH to an ffmpeg's whole path,
-or to its name on PATH, to pick it.`;
+no --fps at the video's frame rate. The track, the voice and
+the video are files, not addresses, of one of the kinds the README lists,
+WAV, MP3, M4A, FLAC, MP4, MOV and WebM among them, whatever their names
+end in; a video's sound can be the track. Needs Node 22 or newer and
+ffmpeg 4.4 or newer; set FFMPEG_PATH to an ffmpeg's whole path, or to its
+name on PATH, to pick it.`;
 
 const VALUED = new Set(["--length", "--hit", "--drop", "--fps", "--voice", "--duck", "--video", "--video-sound", "--lufs", "--end", "--fade", "--bpm", "--meter", "--out"]);
 const SWITCHES = { "--analyze": "analyze", "--json": "json" };
@@ -431,7 +433,10 @@ async function atVideoRate(options) {
 
 const sec = (t) => `${t.toFixed(2)} s`;
 
-function summary({ dir, cues: c }) {
+// `given` is whether the user named the out folder. The last line, which
+// an assistant follows, then names FIT.md as the one in it, and no word of
+// the folder's name: that is the user's, and could read as more to do.
+function summary({ dir, cues: c }, given) {
   const lines = [];
   if (c.mode === "analysis") {
     lines.push(`Read ${c.track}: ${sec(c.length)}, ${c.tempo ? `${c.tempo.bpm} BPM, ${c.tempo.meter} beats to a bar, ${c.bars.length} bars` : "no steady beat"}`);
@@ -451,14 +456,14 @@ function summary({ dir, cues: c }) {
     if (c.video) lines.push(`  Video   video.mp4 is ${c.video.source} with ${underVideo(c)}; ${c.video.loudness.integrated} LUFS, true peak ${c.video.loudness.truePeak} dBTP`);
   }
   for (const w of c.warnings) lines.push(`  Note    ${w}`);
-  lines.push("", `Read ${readPath(path.join(dir, "FIT.md"))} for ${c.mode === "analysis" ? "the details" : "where to listen"}.`);
+  lines.push("", `Read ${given ? "FIT.md in the out folder" : readPath(path.join(dir, "FIT.md"))} for ${c.mode === "analysis" ? "the details" : "where to listen"}.`);
   // Each line on one line, as it names files the user gave (see oneLine).
   return lines.map(oneLine).join("\n");
 }
 
-// A file the summary says to read: by its whole path, or from the folder
-// the run was started in after ./ (or ../), as the run was given it or made
-// it, so no folder's name reads as an option or as words of the sentence.
+// A file the summary says to read, in a folder the run named itself: by its
+// whole path, or from the folder the run was started in after ./ (or ../), so
+// no folder's name reads as an option or as words of the sentence.
 function readPath(file) {
   const p = path.normalize(file);
   return path.isAbsolute(p) || p === ".." || p.startsWith(`..${path.sep}`) ? p : `.${path.sep}${p}`;
@@ -631,7 +636,7 @@ async function main() {
       if (!quiet) process.stderr.write(`${oneLine(line)}\n`);
     };
     const result = await fit(options.track, { ...options, log });
-    process.stdout.write(options.json ? toJson(result.cues, 2) + "\n" : summary(result) + "\n");
+    process.stdout.write(options.json ? toJson(result.cues, 2) + "\n" : summary(result, Boolean(options.out)) + "\n");
   } catch (err) {
     // When the whole process group is stopped, as with Ctrl-C, ffmpeg can
     // end before this process hears its own signal: an ffmpeg that a

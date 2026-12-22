@@ -16,6 +16,7 @@ const { REFUSALS, NOT_NUMBERS, NUMBER_FLAGS, BOUNDS } = require("./cases");
 const { parse, readObject, build } = require("../skills/musicfit/scripts/musicfit");
 const { cut, cutJson } = require("../skills/musicfit/scripts/lib/params");
 const { quoted } = require("../skills/musicfit/scripts/lib/audio");
+const { ownMs, plainPass } = require("./fixtures/plain-pass");
 
 const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
 const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
@@ -516,18 +517,68 @@ test("a file --params-once refuses is left as it was, byte for byte, and the ref
   assert.ok(fs.existsSync(asked));
 });
 
-// The most of the thread's own time (kit lessons 8.17) a kit process may
-// take to refuse 60 MB of parameters before JSON.parse, where JSON.parse
-// took 9 s to 27 s: 0.35 s to 0.75 s on an EPYC 7453; 0.27 s to 0.51 s in
-// infernevm:22.04 under Docker Desktop with four test files at once, and
-// 3.01 s there once for the brackets inside a string, in a release suite
-// run beside other suites on the machine; and about 1.8 times as much on
-// GitHub's slowest runners as on the EPYC, as reframekit's pass over
-// escaped quotes took 0.27 s on ubuntu-22.04 against 0.15 s. Each case
-// writes its measure as a diagnostic of its test.
-const REFUSAL_MS = 10000;
+// The most of its main thread's own time a kit may take to refuse 60 MB of
+// parameters before JSON.parse meets them, counted in plain passes over a
+// text of the same length, which the kit's own process makes right after
+// (test/fixtures/used.js and plain-pass.js). No number of seconds holds on
+// every machine (kit lessons 8.17): in a container on a loaded host, whose
+// virtual processors' waits for the host count as the thread's own time, a
+// refusal that takes half a second here took 11.8 s, while JSON.parse of
+// such a text takes 5 s to 23 s here. The pass is lengthened as the refusal
+// is, so the count of passes stays.
+//
+// Measured on 2026-12-22 on an AMD EPYC 7453 of 24 virtual processors with
+// Node 22.22, beside other suites at a load of 60 and with 40 spinning
+// processes more at one of 110, which came to the same, and with Node 24.22
+// at one of 110. A plain pass over 60 million characters takes 0.17 s, 0.13
+// s with Node 24. In such passes:
+//
+//                                    the refusal   JSON.parse   with Node 24
+//   60 million nested brackets       2.5 to 2.9    62 to 63     2.3 and 45
+//   5.2 million members              2.6 to 2.7    26 to 40     1.8 and 40
+//   as many in an object inside      2.8 to 3.3    39 to 47     2.3 and 49
+//   20 million empty objects         2.3 to 3.1    125 to 135   2.5 and 49
+//   30 million numbers               2.4 to 3.0    7
+//   60 million brackets in a string  3.0 to 3.6    0.5
+//   30 million escaped quotes        3.7 to 4.3    0.9
+//
+// So 12: nearly three times the longest refusal, and less than half of the
+// fastest JSON.parse of the shapes the pass before it is there for. For the
+// last three the time tells nothing, as JSON.parse reads them quickly too:
+// the lists of numbers are held by the memory, the heap of 256 MB and the
+// 512 MB in all, which the values JSON.parse makes of them, 0.9 GB, do not
+// fit in, as those of the shapes above them do not either; and the pass
+// over the quotes by its count of calls of indexOf (the test of anything
+// but an object at the top). A parse of a string alone, of 60 MB, costs
+// little and is held by nothing here. The 60 s are only a guard against a
+// refusal that never ends.
+const REFUSAL_PASSES = 12;
+const HANG_MS = 60000;
 
-test("a text nested more than 8 levels deep is refused before JSON.parse meets it, by one pass that skips each string with its escapes: 60 MB of brackets is refused within 10 s of the thread's time and a heap of 256 MB, where JSON.parse took 15 s and 3.2 GB, and as much inside a string passes that pass", (t) => {
+// The kit given `length` characters of parameters it refuses with exit code
+// 2, in a process of its own with a heap of 256 MB, held to REFUSAL_PASSES
+// and to 512 MB of memory in all, which it writes as a diagnostic of the test
+// `t`. A run over the passes is made again, three at most, and one within
+// them is enough: a machine with more to do than processors can hold one run
+// up, as it did one of 30 million numbers to 27 passes in a container, where
+// the runs before and after took 2 to 3, but not a refusal that JSON.parse
+// comes before, which is over them each time. Gives the run back.
+function refusedInTime(t, name, length, argv, options = {}, runs = 3) {
+  const log = path.join(dir, "used.json");
+  fs.rmSync(log, { force: true });
+  const r = spawnSync(process.execPath, ["--max-old-space-size=256", "--require", path.join(__dirname, "fixtures", "used.js"), CLI, ...argv], { cwd: dir, encoding: "utf8", timeout: 300000, killSignal: "SIGKILL", ...options, env: { ...process.env, USED_LOG: log, USED_LENGTH: String(length) } });
+  assert.equal(r.signal, null, `${name}\n${r.stderr.slice(0, 600)}`);
+  assert.equal(r.status, 2, `${name}\n${r.stderr.slice(0, 600)}`);
+  const { ms, rss, pass } = JSON.parse(fs.readFileSync(log, "utf8"));
+  t.diagnostic(`${name.slice(0, 50)}: ${Math.round(ms)} ms of the thread, ${(ms / pass).toFixed(1)} plain passes, ${Math.round(rss / 1048576)} MiB`);
+  assert.ok(rss < 512 * 1048576, `${name}: ${rss} bytes`);
+  const within = ms < Math.min(HANG_MS, REFUSAL_PASSES * pass);
+  if (!within && runs > 1) return refusedInTime(t, name, length, argv, options, runs - 1);
+  assert.ok(within, `${name}: ${Math.round(ms)} ms, ${(ms / pass).toFixed(1)} plain passes of ${Math.round(pass)} ms`);
+  return r;
+}
+
+test("a text nested more than 8 levels deep is refused before JSON.parse meets it, by one pass that skips each string with its escapes: 60 MB of brackets is refused in the time of a few plain passes over the text and a heap of 256 MB, where JSON.parse took 62 of them and 3.2 GB, and as much inside a string passes that pass", (t) => {
   const { outOfBounds, DEEPEST } = require("../skills/musicfit/scripts/lib/params");
   assert.equal(DEEPEST, 8);
   for (const [text, deep] of [
@@ -547,26 +598,17 @@ test("a text nested more than 8 levels deep is refused before JSON.parse meets i
     // A string with no end, which JSON.parse refuses.
     [`{"a": "${"[".repeat(20)}`, false],
   ]) assert.equal(outOfBounds(text), deep ? "nested" : null, text);
-  // Through the kit, in a process of its own with a heap of 256 MB.
-  const used = path.join(__dirname, "fixtures", "used.js");
-  const log = path.join(dir, "deep-used.json");
+  // Through the kit.
   for (const [text, said] of [
     [`{"track": ${"[".repeat(30e6)}${"]".repeat(30e6)}}`, "What --params - read on stdin is nested more than 8 levels deep, deeper than any parameters go"],
     [JSON.stringify({ track: `${"[".repeat(30e6)}${"]".repeat(30e6)}`, length: 10 }), `The track's name is 60000000 bytes, longer than any file's path: ${"[".repeat(100)}...`],
   ]) {
-    fs.rmSync(log, { force: true });
-    const r = spawnSync(process.execPath, ["--max-old-space-size=256", "--require", used, CLI, "--params", "-"], { cwd: dir, input: text, encoding: "utf8", timeout: 300000, killSignal: "SIGKILL", env: { ...process.env, USED_LOG: log } });
-    assert.equal(r.signal, null, said);
-    assert.equal(r.status, 2, `${said}\n${r.stderr.slice(0, 600)}`);
+    const r = refusedInTime(t, said, text.length, ["--params", "-"], { input: text });
     assert.equal(r.stderr, `musicfit: ${said}\n`);
-    const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
-    t.diagnostic(`${said.slice(0, 50)}: ${Math.round(ms)} ms of the thread, ${Math.round(rss / 1048576)} MiB`);
-    assert.ok(ms < REFUSAL_MS, `${said}: ${ms} ms`);
-    assert.ok(rss < 512 * 1048576, `${said}: ${rss} bytes`);
   }
 });
 
-test("an object of more than 64 members is refused before JSON.parse meets it, by the same pass, which counts the colons on its first level: 5.2 million members in 60 MB are refused within 10 s of the thread's time and a heap of 256 MB, where JSON.parse and the check of each member took 27 s and 1.56 GB, and an object of 64 members is still read", (t) => {
+test("an object of more than 64 members is refused before JSON.parse meets it, by the same pass, which counts the colons on its first level: 5.2 million members in 60 MB are refused in the time of a few plain passes over the text and a heap of 256 MB, where JSON.parse alone took 26 of them or more, and with the check of each member 27 s and 1.56 GB, and an object of 64 members is still read", (t) => {
   const { outOfBounds, MEMBERS } = require("../skills/musicfit/scripts/lib/params");
   assert.equal(MEMBERS, 64);
   const object = (n) => `{${Array.from({ length: n }, (_, i) => `"m${i}": {"a": 1, "b": [1, 2], "c": "x:y"}`).join(", ")}}`;
@@ -576,22 +618,15 @@ test("an object of more than 64 members is refused before JSON.parse meets it, b
   // string or a name are not counted.
   assert.equal(outOfBounds(`[${Array.from({ length: 100 }, () => '{"a": 1}').join(", ")}]`), null);
   assert.equal(outOfBounds(`{"a": "${":".repeat(100)}", "b": {${Array.from({ length: 100 }, (_, i) => `"n${i}": 1`).join(", ")}}, "c\\":${":".repeat(100)}": 1}`), null);
-  // Through the kit, in a process of its own with a heap of 256 MB.
+  // Through the kit.
   const file = path.join(dir, "members.json");
   const parts = [];
   for (let i = 0; i < 5.2e6; i++) parts.push(`"${i.toString(36).padStart(5, "0")}":123`);
   fs.writeFileSync(file, `{${parts.join(",")}}`);
   parts.length = 0;
-  const log = path.join(dir, "members-used.json");
   try {
-    const r = spawnSync(process.execPath, ["--max-old-space-size=256", "--require", path.join(__dirname, "fixtures", "used.js"), CLI, "--params", file], { cwd: dir, encoding: "utf8", timeout: 300000, killSignal: "SIGKILL", env: { ...process.env, USED_LOG: log } });
-    assert.equal(r.signal, null);
-    assert.equal(r.status, 2, r.stderr.slice(0, 600));
+    const r = refusedInTime(t, "5.2 million members", fs.statSync(file).size, ["--params", file]);
     assert.equal(r.stderr, `musicfit: --params ${asNamed(file)} holds more than 64 members, more than any parameters have\n`);
-    const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
-    t.diagnostic(`5.2 million members: ${Math.round(ms)} ms of the thread, ${Math.round(rss / 1048576)} MiB`);
-    assert.ok(ms < REFUSAL_MS, `${ms} ms`);
-    assert.ok(rss < 512 * 1048576, `${rss} bytes`);
   } finally {
     fs.rmSync(file, { force: true });
   }
@@ -1254,7 +1289,7 @@ test("params.js says at its top what a kit gives it, (a) to (h), so another kit 
   assert.equal(notFile(fs.lstatSync("/dev/null", { bigint: true })), "a device");
 });
 
-test("anything but an object at the top of the parameters is refused at once, and the whole text holds at most 65,536 values, before JSON.parse: the verify's five shapes of 60 MB, a list of 20 million empty objects, an object holding 5.2 million members, one holding such a list, a list of 30 million numbers and an object holding one, and a string of 30 million escaped quotes, are each refused in words within 10 s of the thread's time and a heap of 256 MB, where they took up to 22 s and 1.9 GB, and the pass over the quotes walks them with a handful of calls of indexOf", (t) => {
+test("anything but an object at the top of the parameters is refused at once, and the whole text holds at most 65,536 values, before JSON.parse: the verify's five shapes of 60 MB, a list of 20 million empty objects, an object holding 5.2 million members, one holding such a list, a list of 30 million numbers and an object holding one, and a string of 30 million escaped quotes, are each refused in words in the time of a few plain passes over the text and a heap of 256 MB, where they took up to 22 s and 1.9 GB, and the pass over the quotes walks them with a handful of calls of indexOf", (t) => {
   const { outOfBounds, VALUES } = require("../skills/musicfit/scripts/lib/params");
   assert.equal(VALUES, 65536);
   // The values JSON.parse makes: 65,536 are taken, one more is not.
@@ -1265,8 +1300,6 @@ test("anything but an object at the top of the parameters is refused at once, an
   assert.equal(outOfBounds(`{"a": [${Array(32768).fill("[1]").join(",")}]}`), "values");
   // A comma or a bracket in a string is none.
   assert.equal(outOfBounds(`{"a": "${",".repeat(70000)}", "b": "${"[{".repeat(40000)}"}`), null);
-  const used = path.join(__dirname, "fixtures", "used.js");
-  const log = path.join(dir, "shapes-used.json");
   const stdin = "What --params - read on stdin";
   const list = `holds a list, not one JSON object: ${HOW}`;
   const values = "holds more than 65,536 values, more than any parameters have";
@@ -1277,30 +1310,25 @@ test("anything but an object at the top of the parameters is refused at once, an
     ["a list of 30 million numbers", () => `[${"1,".repeat(30e6 - 1)}1]`, list],
     ["an object holding a list of 30 million numbers", () => `{"length": [${"1,".repeat(30e6 - 1)}1]}`, values],
   ]) {
-    fs.rmSync(log, { force: true });
-    const r = spawnSync(process.execPath, ["--max-old-space-size=256", "--require", used, CLI, "--params", "-"], { cwd: dir, input: make(), encoding: "utf8", timeout: 300000, killSignal: "SIGKILL", env: { ...process.env, USED_LOG: log } });
-    assert.equal(r.signal, null, name);
-    assert.equal(r.status, 2, `${name}\n${r.stderr.slice(0, 600)}`);
+    const text = make();
+    const r = refusedInTime(t, name, text.length, ["--params", "-"], { input: text });
     assert.equal(r.stderr, `musicfit: ${stdin} ${words}\n`, name);
-    const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
-    t.diagnostic(`${name}: ${Math.round(ms)} ms of the thread, ${Math.round(rss / 1048576)} MiB`);
-    assert.ok(ms < REFUSAL_MS, `${name}: ${ms} ms`);
-    assert.ok(rss < 512 * 1048576, `${name}: ${rss} bytes`);
   }
   // The pass itself over 30 million escaped quotes, in this process. It
   // walks the string from its first backslash, where going from quote to
-  // quote by indexOf took a call for each quote and 0.4 s to 0.55 s: the
-  // calls are counted, as that work does not change with the machine, and
-  // the pass is held within 3 s of the thread's own time, with the same room
-  // as the refusals above (0.11 s to 0.16 s on an EPYC 7453, 0.13 s in
-  // infernevm:22.04 with four test files at once, 0.27 s for reframekit on
-  // GitHub's ubuntu-22.04 runner).
+  // quote by indexOf took a call for each quote and two to three times as
+  // long: the calls are counted, as that work does not change with the
+  // machine, and the pass is held to the same number of plain passes as a
+  // refusal, in one of three runs too. It takes about one.
   const quotes = `{"track": "${'\\"'.repeat(30e6)}"}`;
-  const before = process.threadCpuUsage();
-  assert.equal(outOfBounds(quotes), null);
-  const spent = process.threadCpuUsage(before);
-  t.diagnostic(`the pass over 30 million escaped quotes: ${Math.round((spent.user + spent.system) / 1000)} ms of the thread`);
-  assert.ok((spent.user + spent.system) / 1000 < 3000, `the pass: ${(spent.user + spent.system) / 1000} ms`);
+  let passes = Infinity;
+  for (let runs = 0; runs < 3 && passes >= REFUSAL_PASSES; runs++) {
+    const before = ownMs();
+    assert.equal(outOfBounds(quotes), null);
+    passes = (ownMs() - before) / plainPass(quotes.length);
+  }
+  t.diagnostic(`the pass over the quotes: ${passes.toFixed(1)} plain passes`);
+  assert.ok(passes < REFUSAL_PASSES, `the pass over the quotes: ${passes.toFixed(1)} plain passes`);
   const { indexOf } = String.prototype;
   let calls = 0;
   String.prototype.indexOf = function (...args) {
@@ -1315,14 +1343,9 @@ test("anything but an object at the top of the parameters is refused at once, an
   assert.ok(calls < 10, `the pass called indexOf ${calls} times`);
   // 30 million escaped quotes in a string: passed over within the bound,
   // and the value then refused as the path it cannot be.
-  fs.rmSync(log, { force: true });
-  const r = spawnSync(process.execPath, ["--max-old-space-size=256", "--require", used, CLI, "--params", "-"], { cwd: dir, input: `{"track": "${'\\"'.repeat(30e6)}", "length": 10}`, encoding: "utf8", timeout: 300000, killSignal: "SIGKILL", env: { ...process.env, USED_LOG: log } });
-  assert.equal(r.status, 2, r.stderr.slice(0, 600));
+  const text = `{"track": "${'\\"'.repeat(30e6)}", "length": 10}`;
+  const r = refusedInTime(t, "escaped quotes", text.length, ["--params", "-"], { input: text });
   assert.equal(r.stderr, `musicfit: The track's name is 30000000 bytes, longer than any file's path: ${'"'.repeat(100)}...\n`);
-  const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
-  t.diagnostic(`30 million escaped quotes refused: ${Math.round(ms)} ms of the thread, ${Math.round(rss / 1048576)} MiB`);
-  assert.ok(ms < REFUSAL_MS, `escaped quotes: ${ms} ms`);
-  assert.ok(rss < 512 * 1048576, `escaped quotes: ${rss} bytes`);
 });
 
 test("what the system said of a file is told in words, never as a bare code, and a loop of links on a name's way is told from a link at the name", () => {
@@ -1692,7 +1715,8 @@ test("every value the parameters give is a value, never an option: a track named
   const r = runParams({ track: fixture("house").file, analyze: true, out });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(fs.existsSync(path.join(dir, out, "FIT.md")));
-  assert.match(r.stdout, new RegExp(`Read \\.\\${path.sep}--out=x\\${path.sep}FIT\\.md for the details\\.\\n$`));
+  // The summary hands on no folder's name that is not plain.
+  assert.match(r.stdout, /\nRead FIT\.md in the out folder for the details\.\n$/);
 });
 
 test("the README's and SKILL.md's parameters are the runs and the refusals they say: their objects build the options their flags give, SKILL.md runs the script with --params-once alone, has an assistant type no outside value into a shell, names the members that take a number and gives no npx run, and the README says how the parameters and a name that starts with a dash are refused", () => {
@@ -1750,9 +1774,9 @@ test("README and SKILL.md tell each refusal of the parameters as it is: what bec
   for (const words of [
     "which `--params-once` reads and, once musicfit takes the parameters, removes before any other work (a file it refuses, as a track given there by mistake, stays as it was, and the refusal says so),",
     "`--params-once <file>` from a file it removes once it takes the parameters, before any other work, and leaves as it was when it refuses them, as the refusal then says wherever a file was there to leave,",
-    "each with exit code 2 and no usage after it, as are, before the text is parsed, a text that is not UTF-8, anything but an object at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach.",
+    "each with exit code 2 and no usage after it, as are, before the text is parsed, a text that is not UTF-8, a list at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach, and, right after it is parsed, a text, a number, true, false or null at its top.",
     "and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, or on a disk without hard links (FAT, exFAT), where it cannot be linked back, beside it under the private name the refusal gives.",
-    "A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, holds the parameters of a run killed in the instant of their removal, and is safe to remove;",
+    "A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, that no refusal named holds the parameters of a run killed in the instant of their removal, and is safe to remove; one that a refusal named can hold another file, put at that name in the instant of the removal, so look at it first;",
     "\"has another name too\" means the file has a second name, a hard link elsewhere or, on NTFS, the short DOS name Windows gives a long name: write the parameters to a new file, or keep this one with `--params`.",
     "A run that fails once the parameters are taken, as with a track that is not there, says the `--params-once` file was removed.",
     "but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then.",
@@ -1764,7 +1788,7 @@ test("README and SKILL.md tell each refusal of the parameters as it is: what bec
     '"is not JSON", "is not UTF-8 text", "holds a list", "is nested more than 8 levels deep", "holds more than 64 members" or "holds more than 65,536 values" means its text, to write again;',
     '"is a link", "belongs to another user", "has another name too", "changed while it was read" or "could not be removed" means the file itself',
     'Where a refusal of a `--params-once` run says the file "was left as it was" or "was removed", at its end or within it, that is what became of it; one that says neither, as "no such file" or "was taken away while it was read", found no file there to leave, and one that says what was at its name "was left under the name" of a hidden file beside it gives where that is: tell the user.',
-    "A file named `.<name>.params-` and 32 hex digits beside a parameters file (`<name>` its name, or the start of a long one) holds the parameters of a run killed in the instant of their removal: it is safe to remove.",
+    "A file named `.<name>.params-` and 32 hex digits beside a parameters file (`<name>` its name, or the start of a long one) that no refusal named holds the parameters of a run killed in the instant of their removal: it is safe to remove. One that a refusal named can hold a file of the user's, put at that name in the instant of the removal: never remove it, and tell the user where it is.",
     '"has another name too" means the parameters file has a second name, a hard link elsewhere or, on NTFS, its short DOS name: write the parameters to a new file.',
     "A file left that you did not write, as the user's track or a cues.json given there by mistake, is the user's: never remove it.",
   ]) assert.ok(skill.includes(words), words);
