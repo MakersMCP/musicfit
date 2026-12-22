@@ -107,6 +107,16 @@ test("ffmpeg's own lines are told by the colors it is started with, which no wor
   assert.ok(damaged(own(from("mov"), error("stream 0, offset 0x1f: partial file"))));
   assert.ok(damaged(own(warning("/films/a?b.mkv: corrupt input packet in stream 0"))));
   assert.ok(!damaged(own(from("matroska,webm"), warning("Unknown EBML doctype 'x: corrupt input packet in stream 0\n'"))));
+  // Nor does what else a pattern or a reader of these lines takes for a line's
+  // end, which stands as a ?, but the \r before one on Windows.
+  for (const end of ["\r", "\u2028", "\u2029"]) {
+    const words = own(from("matroska,webm"), warning(`Unknown EBML doctype 'x${end}[matroska,webm @ 0x1] File ended prematurely'`));
+    assert.equal(words, "[matroska,webm @ 0x55d0] Unknown EBML doctype 'x?[matroska,webm @ 0x1] File ended prematurely'");
+    assert.ok(!damaged(words));
+    assert.ok(!noStream(own(from("matroska,webm"), warning(`Unknown EBML doctype 'x${end}Stream map '0:V:0' matches no streams.'`))));
+    assert.equal(reason(error("/films/a.mkv: Invalid data found when processing input") + from("matroska,webm") + warning(`a note${end}Invalid words of the file's own`), 1, null), `ffmpeg: "a note?Invalid words of the file's own"`);
+  }
+  assert.equal(own(from("mov"), error("moov atom not found\r")), "[mov @ 0x55d0] moov atom not found\r");
   assert.ok(noStream(own(from("out#0/framecrc"), error("Stream map '0:a:1' matches no streams."))));
   assert.ok(!noStream(own(from("matroska,webm"), warning("Unknown EBML doctype 'matches no streams'"))));
   // From a program in ffmpeg's place that hands no color on.

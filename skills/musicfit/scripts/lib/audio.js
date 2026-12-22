@@ -489,10 +489,12 @@ function reason(said, code, signal) {
 // code. So has one that finds a file at that name, which no call writes over
 // (-n), as it is not the run's own: ffmpeg 8 says so and exits with 0. They are
 // read in its own lines alone, so a file's name or a word in it, as in what
-// ffmpeg says of a video it reads, is never taken for them.
+// ffmpeg says of a video it reads, is never taken for them. `file` is looked for
+// as ffmpeg prints it, with a ? for a control character in the name of its folder
+// and over two lines where that holds a line break.
 function unfinished(said, file) {
-  const own = `\n${ownLines(said)}`;
-  return own.includes(`\nError writing trailer of ${file}: `) || own.includes(`\nFile '${file}' already exists. Exiting.`) || /\n\[out#\d+\/\w+ @ 0x[0-9a-f]+\] Error writing trailer\b/.test(own);
+  const own = `\n${ownLines(said, file, "\0")}`;
+  return own.includes("\nError writing trailer of \0: ") || own.includes("\nFile '\0' already exists. Exiting.") || /\n\[out#\d+\/\w+ @ 0x[0-9a-f]+\] Error writing trailer\b/.test(own);
 }
 
 // The ffmpeg processes running now, so a run that is stopped stops them

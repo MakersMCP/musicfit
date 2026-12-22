@@ -2,7 +2,8 @@
 # Runs the ffmpeg on PATH, except the call that writes a file whose name ends
 # in $MUSICFIT_TEST_TRAILER, which ends the way ffmpeg 4.4 does when the disk
 # fills as it writes the file's index: it says so, leaves a file no player
-# reads, and exits with 0. With $MUSICFIT_TEST_QUIET set it says nothing.
+# reads, and exits with 0. It says it in the color musicfit has it start its
+# lines with. With $MUSICFIT_TEST_QUIET set it says nothing.
 for arg do
   last=$arg
 done
@@ -11,7 +12,7 @@ case $last in
   *"$MUSICFIT_TEST_TRAILER")
     ffmpeg "$@" || exit
     printf 'cut short' > "$last"
-    [ -n "$MUSICFIT_TEST_QUIET" ] || echo "Error writing trailer of $last: No space left on device" >&2
+    [ -n "$MUSICFIT_TEST_QUIET" ] || printf '\033[1;31mError writing trailer of %s: No space left on device\n\033[0m' "$last" >&2
     exit 0
     ;;
 esac

@@ -1594,7 +1594,7 @@ test("a disk that fills while the run writes is said in plain words, and a file 
   assert.ok(!fs.existsSync(folder));
 });
 
-test("a file ffmpeg 4.4 could not finish as the disk filled, though it exits with 0, fails the run in plain words and the earlier files stay", posix, () => {
+test("a file ffmpeg 4.4 could not finish as the disk filled, though it exits with 0, fails the run in plain words and the earlier files stay, also where the out folder's name holds a carriage return or a line break", posix, () => {
   const { file } = fixture("house");
   const film = path.join(dir, "trailer-film.mp4");
   const made = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-c:v", "mpeg4", film], { encoding: "utf8" });
@@ -1610,6 +1610,15 @@ test("a file ffmpeg 4.4 could not finish as the disk filled, though it exits wit
     assert.equal(run.status, 1, `${name}: ${run.stderr}`);
     assert.equal(run.stderr.split("\n").filter(Boolean).pop(), `musicfit: Cannot write to ${folder}: the disk is full. ${ROOM}`, name);
     assert.deepEqual(snapshot(folder), before, name);
+  }
+  for (const name of ["trailer\rreturned", "trailer\nbroken"]) {
+    // There before the run, whose hidden folder is then in it.
+    const odd = outDir(name);
+    fs.mkdirSync(odd, { recursive: true });
+    const run = cli([file, "--length", "12", "--hit", "8", "--out", odd], { FFMPEG_PATH: path.join(FIXTURES, "trailer44", "ffmpeg"), MUSICFIT_TEST_TRAILER: "fitted.wav" });
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /\nmusicfit: Cannot write to [^\n]*trailer\?(?:returned|broken): the disk is full\n$/);
+    assert.deepEqual(fs.readdirSync(odd), []);
   }
   // A video.mp4 that cannot be read back is never put in place, whatever ffmpeg said.
   const quiet = cli(args, { FFMPEG_PATH: path.join(FIXTURES, "trailer44", "ffmpeg"), MUSICFIT_TEST_TRAILER: "video.mp4", MUSICFIT_TEST_QUIET: "1" });

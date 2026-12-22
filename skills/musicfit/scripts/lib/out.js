@@ -1324,9 +1324,11 @@ function full(state, code) {
 // says that.
 function explain(state, err) {
   if (err.told) return err;
-  const code = ["ENOSPC", "EDQUOT"].includes(err.code) ? err.code : fullDisk(err.said);
-  // All that ffmpeg writes goes there.
-  const found = / already exists\. Exiting\.$/m.test(ownLines(err.said || ""));
+  // All that ffmpeg writes goes to the hidden folder, whose path is taken out of
+  // its lines: a line break in the out folder's name would end one early.
+  const own = ownLines(err.said || "", state.work || "");
+  const code = ["ENOSPC", "EDQUOT"].includes(err.code) ? err.code : fullDisk(own);
+  const found = / already exists\. Exiting\.$/m.test(own);
   const inside = Boolean(state.work) && (found || [err.path, err.said].some((text) => String(text).includes(state.work + path.sep)));
   const there = err.code === "EEXIST" || found;
   let said = err;
@@ -1349,8 +1351,8 @@ function explain(state, err) {
 // A full disk as ffmpeg says it: one of its own lines (see ownLines() in
 // unread.js) ending in the system's words for it. A file's name in a message
 // is never read for them.
-function fullDisk(said) {
-  for (const line of ownLines(said || "").split(/\r?\n|\r/)) {
+function fullDisk(own) {
+  for (const line of own.split(/\r?\n/)) {
     if (/: No space left on device\s*$/.test(line)) return "ENOSPC";
     if (/: Disk quota exceeded\s*$/.test(line)) return "EDQUOT";
   }

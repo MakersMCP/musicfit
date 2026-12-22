@@ -177,14 +177,19 @@ const failure = (said) => (COLORED.test(said) ? FAILURE : /\S/).test(said);
 // `at`, if any, without their colors and with that name taken out, as
 // ffmpeg prints it, a control character in it as a ?, or `mark` in its
 // place. With no color in what it printed, the ones that start at the left
-// edge: the streams and the tags ffmpeg lists are indented.
+// edge: the streams and the tags ffmpeg lists are indented. A line ends with \n
+// alone: a carriage return in one, but for the one before that \n on Windows, or
+// a line separator of Unicode is of a word of the file's, as the kind it gives
+// for itself, and stands as a ?. What reads these lines takes each of them for a
+// line's end too (^ and $ with the m flag), and a whole video whose kind held
+// one, and then the words of a cut file, was refused as cut short.
 function ownLines(said, at = "", mark = "") {
   const own = COLORED.test(said) ? OWN : /^(?!\s)/;
   const name = at.replace(/[\x01-\x07\x0e-\x1f]/g, "?");
   return (name ? said.split(name).join(mark) : said)
     .split("\n")
     .filter((line) => own.test(line))
-    .map(plain)
+    .map((line) => plain(line).replace(/\r(?!$)|[\u2028\u2029]/g, "?"))
     .join("\n");
 }
 

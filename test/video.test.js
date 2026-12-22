@@ -2193,11 +2193,11 @@ test("a whole video is read as the video it is whatever its name, a folder on it
   }
 });
 
-test("a whole file whose own words, which ffmpeg prints in a warning of its own, hold a line break and then a line like one of ffmpeg's is not taken for one cut short, on every ffmpeg: the kind a Matroska file names a second time, the kind of a picture in an ID3v2 tag before an MPEG-TS, and that of a FLAC's cover", async () => {
+test("a whole file whose own words, which ffmpeg prints in a warning of its own, hold a line break, a carriage return or a line separator of Unicode and then a line like one of ffmpeg's is not taken for one cut short, on every ffmpeg: the kind a Matroska file names a second time, the kind of a picture in an ID3v2 tag before an MPEG-TS, and that of a FLAC's cover", async () => {
   const { probe } = require("../skills/musicfit/scripts/lib/video");
   const { decode } = require("../skills/musicfit/scripts/lib/audio");
   const whole = film("film25", { sound: effects() });
-  const words = (name) => Buffer.from(`x\n[${name} @ 0x5a5a] File ended prematurely`, "latin1");
+  const words = (name, end = "\n") => Buffer.from(`x${end}[${name} @ 0x5a5a] File ended prematurely`);
   const u32 = (n) => Buffer.from([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
   // The Matroska's head is its id, its length in a byte and its elements,
   // DocType (4282) among them: one more of those at its end.
@@ -2205,11 +2205,14 @@ test("a whole file whose own words, which ffmpeg prints in a warning of its own,
   ffmpeg(["-i", whole, "-map", "0", "-c", "copy", plain]);
   const mkv = fs.readFileSync(plain);
   const end = 5 + (mkv[4] & 0x7f);
-  const kind = words("matroska,webm");
-  const head = Buffer.concat([mkv.subarray(5, end), Buffer.from([0x42, 0x82, 0x80 | kind.length]), kind]);
-  assert.ok(head.length < 127);
-  const twice = at("words twice.mkv");
-  fs.writeFileSync(twice, Buffer.concat([mkv.subarray(0, 4), Buffer.from([0x80 | head.length]), head, mkv.subarray(end)]));
+  const [twice, returned, separated] = [["twice", "\n"], ["returned", "\r"], ["separated", "\u2028"]].map(([name, by]) => {
+    const kind = words("matroska,webm", by);
+    const head = Buffer.concat([mkv.subarray(5, end), Buffer.from([0x42, 0x82, 0x80 | kind.length]), kind]);
+    assert.ok(head.length < 127);
+    const file = at(`words ${name}.mkv`);
+    fs.writeFileSync(file, Buffer.concat([mkv.subarray(0, 4), Buffer.from([0x80 | head.length]), head, mkv.subarray(end)]));
+    return file;
+  });
   // An ID3v2.4 tag with a picture (APIC) of that kind, before an MPEG-TS.
   const ts = at("words.ts");
   ffmpeg(["-i", whole, "-map", "0", "-c:v", "mpeg2video", "-q:v", "6", "-c:a", "copy", "-f", "mpegts", ts]);
@@ -2229,7 +2232,7 @@ test("a whole file whose own words, which ffmpeg prints in a warning of its own,
   // stderr, at the left edge.
   const printed = [twice, tagged].map((file) => said(file)).join("\n");
   assert.match(printed, /^\[\S+ @ 0x5a5a\] File ended prematurely/m);
-  for (const [file, like] of [[twice, plain], [tagged, ts]]) {
+  for (const [file, like] of [[twice, plain], [returned, plain], [separated, plain], [tagged, ts]]) {
     const [one, other] = [await probe(file), await probe(like)];
     assert.deepEqual([one.frames, one.seconds, one.sounds], [other.frames, other.seconds, other.sounds], file);
     assert.ok(one.frames > 0);
