@@ -258,6 +258,53 @@ test("a file of each kind whose encoder this ffmpeg has is read whole behind one
   for (const format of ["wav", "aiff", "flac", "matroska", "aac"]) assert.ok(read.includes(format), read.join(" "));
 });
 
+// An ID3v2 tag gives its size in bytes of seven bits. Some writers give it as
+// a plain number: what ffmpeg then takes for the tag ends in it, or is no tag
+// at all, and what it reads next is the rest of the tag, its cover mostly.
+test("an MP3 or an AAC behind an ID3v2 tag whose size is written as a plain number is read whole from the tag's end on, sample for sample as without the tag, and nothing else is told behind one", async () => {
+  const mp3 = frames([0xff, 0xfb, 0x90, 0], 417);
+  const aac = frames([0xff, 0xf1, 0x50, 0x80, 0x10, 0x1f, 0xfc], 128);
+  const tag = (length, size = u32(length)) => Buffer.concat([latin("ID3\x04\0\0"), size, latin("APIC"), junk(length - 4)]);
+  const file = at("plain tag");
+  const told = (...parts) => {
+    fs.writeFileSync(file, Buffer.concat(parts));
+    try {
+      return tell("it", file);
+    } catch (err) {
+      assert.match(err.message, /^Cannot read it: it is not a kind of file musicfit reads/);
+      return null;
+    }
+  };
+  // The size of the first has a byte past 127, which no size of seven bits
+  // has, and that of the second none, so it reads as one of 42,224 too. Both
+  // covers hold more than the 64 KiB in which such frames are looked for.
+  const [odd, even] = [0x249f4, 0x24970];
+  for (const length of [odd, even, 200, 300, 1000]) {
+    assert.deepEqual(told(tag(length), mp3), { format: "mp3", skip: 10 + length }, String(length));
+    assert.deepEqual(told(tag(length), aac), { format: "aac", skip: 10 + length }, String(length));
+  }
+  // Sound that starts anywhere but at the tag's end, a tag as long as the file
+  // or longer, and another kind behind such a tag are none.
+  for (const length of [odd, even]) {
+    assert.equal(told(tag(length), junk(20), mp3), null);
+    assert.equal(told(tag(length)), null);
+    assert.equal(told(tag(length, u32(length + 9000)), mp3), null);
+    assert.equal(told(tag(length), ebml("matroska"), junk(400)), null);
+  }
+  for (const [name, codec, more] of [["plain.mp3", "libmp3lame", ["-id3v2_version", "0", "-write_id3v1", "0"]], ["plain.aac", "aac", []]]) {
+    if (!encoders.has(codec)) continue;
+    const bare = at(name);
+    ffmpeg(["-f", "lavfi", "-i", "sine=f=440:r=48000:d=2", "-c:a", codec, "-ac", "2", ...more, bare]);
+    const plain = await decode(bare);
+    assert.ok(plain.some((x) => Math.abs(x) > 0.05), name);
+    for (const length of [odd, even]) {
+      fs.writeFileSync(file, Buffer.concat([tag(length), fs.readFileSync(bare)]));
+      const behind = await decode(file);
+      assert.ok(Buffer.from(behind.buffer, behind.byteOffset, behind.byteLength).equals(Buffer.from(plain.buffer, plain.byteOffset, plain.byteLength)), `${name} behind ${length}: ${behind.length / 2} samples, ${plain.length / 2} without`);
+    }
+  }
+});
+
 test("a recording begun in its middle reads as what it holds from there on: an MPEG-TS behind a recorder's head sample for sample as without, and an MPEG-PS and an AC-3 cut at a byte from their next packet or frame on", async () => {
   const tone = ["-f", "lavfi", "-i", "sine=f=440:r=48000:d=4"];
   const picture = ["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=4"];
@@ -319,6 +366,8 @@ test("a playlist, a manifest or any other list of files, whatever it is called a
     ["an HLS playlist", `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:5.99,\n${secret}\n#EXT-X-ENDLIST\n`],
     ["an ffconcat list", `ffconcat version 1.0\nfile '${secret}'\n`],
     ["a DASH manifest", mpd],
+    // One whose mark comes after more text than the rest of the table asks for.
+    ["a DASH manifest", mpd.replace("<MPD", `<!--${"far in ".repeat(140_000)}-->\n<MPD`)],
     ["an IMF composition", '<?xml version="1.0"?>\n<CompositionPlaylist xmlns="http://www.smpte-ra.org/schemas/2067-3/2016"></CompositionPlaylist>\n'],
     ["an SDP description", "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\nm=audio 5004 RTP/AVP 96\n"],
   ];

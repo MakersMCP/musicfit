@@ -34,6 +34,9 @@ const SCAN = 64 * 1024;
 const RUN = 32;
 // How many ID3v2 tags in a row are passed.
 const TAGS_MOST = 1000;
+// How far into a file ffmpeg looks for what tells its kind: a list's mark
+// can come after as much text as that (LISTS).
+const PROBED = 1024 * 1024;
 
 const ascii = (b, at, text) => b.length >= at + text.length && b.toString("latin1", at, at + text.length) === text;
 const bytes = (b, at, list) => b.length >= at + list.length && list.every((x, i) => b[at + i] === x);
@@ -348,9 +351,11 @@ const READS =
 const BEHIND_TAG = new Set(["mp3", "aac", "flac", "ogg", "mpegts", "mpeg", "w64", "mov"]);
 
 // Lists of other files or streams, each by the mark ffmpeg knows it by in
-// the text before the file's first NUL byte. None is in the table, so none
-// is ever opened as one: they are told so that the refusal can say what the
-// file is, and what ffmpeg would do with it.
+// the text before the file's first NUL byte, as far in as ffmpeg looks for
+// it (PROBED). None is in the table, so none is ever opened as one: they are
+// told so that the refusal can say what the file is, and what ffmpeg would
+// do with it, and does not send someone to turn it into another kind with
+// ffmpeg, which would open the files it names.
 const LISTS = [
   [/^#EXTM3U/, "an HLS playlist"],
   [/^ffconcat version/, "an ffconcat list"],
@@ -365,6 +370,24 @@ function readAt(fd, at, length) {
   let got = 0;
   for (let n; got < length && (n = fs.readSync(fd, bytes, got, length - got, at + got)); ) got += n;
   return bytes.subarray(0, got);
+}
+
+// A sound behind an ID3v2 tag whose size an old tagger wrote as a plain
+// number, where the format has seven bits in each of its four bytes: read as
+// those, the tag ends too early, in its cover, or is no tag at all, to
+// ffmpeg too. Told only where the frames of an MP3 or an AAC start right
+// where that number ends the tag, all of which every read then passes.
+function behindPlainTag(fd, size) {
+  const head = readAt(fd, 0, 10);
+  if (head.length < 10 || !ascii(head, 0, "ID3")) return null;
+  const tag = 10 + head.readUInt32BE(6);
+  if (tag >= size) return null;
+  const b = readAt(fd, tag, HEAD);
+  for (const [format, frame, kind] of [["mp3", mpaFrame, mpaKind], ["aac", adtsFrame, adtsKind]]) {
+    const found = framesAt(b, frame, kind, size - tag);
+    if (found && !found.lead) return { format, skip: tag };
+  }
+  return null;
 }
 
 // What the file open as `fd`, `size` bytes long, is by its first bytes:
@@ -387,10 +410,12 @@ function telling(fd, size) {
   };
   const marked = among(MARKED);
   if (marked) return marked;
-  const nul = head.indexOf(0);
-  const text = head.toString("latin1", 0, nul < 0 ? head.length : nul);
+  const start = head.includes(0) || head.length < HEAD ? head : readAt(fd, tag, PROBED);
+  const nul = start.indexOf(0);
+  const text = start.toString("latin1", 0, nul < 0 ? start.length : nul);
   const list = LISTS.find(([mark]) => mark.test(text));
-  return list ? { list: `${list[1]}, ${list[2] || "a list of other files for ffmpeg to open"}` } : among([...STREAMS, ...LATER]);
+  if (list) return { list: `${list[1]}, ${list[2] || "a list of other files for ffmpeg to open"}` };
+  return among([...STREAMS, ...LATER]) || behindPlainTag(fd, size);
 }
 
 // What the file `at`, a whole path, is (see telling()): { format, skip }.

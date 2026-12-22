@@ -272,7 +272,7 @@ test("--params-once and --params read only a regular file of the user who runs t
       const missing = kit([flag, path.join(dir, "no-params.json")]);
       assert.equal(missing.status, 2, missing.stderr);
       assert.equal(missing.stderr, `musicfit: Cannot read ${asNamed(path.join(dir, "no-params.json"))}: no such file\n`);
-      for (const [file, said] of [[path.join(good, "params.json"), "no such file"], ["p".repeat(5000), "its name is too long"], [path.join(loop, "params.json"), "its path goes round through links"], ...(locked ? [[path.join(locked, "params.json"), "permission denied"]] : [])]) {
+      for (const [file, said] of [[path.join(good, "params.json"), "no such file"], ["p".repeat(5000), "its path or a name in it is too long"], [path.join(loop, "params.json"), "its path goes round through links"], ...(locked ? [[path.join(locked, "params.json"), "permission denied"]] : [])]) {
         const r = kit([flag, file]);
         assert.equal(r.status, 2, r.stderr);
         assert.equal(r.stderr, `musicfit: Cannot read ${asNamed(file)}: ${said}\n`);
@@ -1353,7 +1353,7 @@ test("what the system said of a file is told in words, never as a bare code, and
   for (const [code, words] of [
     ["ENOENT", "no such file"],
     ["ENOTDIR", "no such file"],
-    ["ENAMETOOLONG", "its name is too long"],
+    ["ENAMETOOLONG", "its path or a name in it is too long"],
     ["EACCES", "permission denied"],
     ["EPERM", "permission denied"],
     ["EISDIR", "it is a folder"],
