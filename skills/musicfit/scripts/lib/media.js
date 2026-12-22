@@ -183,17 +183,22 @@ function firstOf(b, frame, kind, rest, k, upTo) {
   return upTo;
 }
 
-// MPEG-TS: five packets in a row, each starting with its sync byte and
-// saying that it holds something or that it is a null packet, in packets of
-// 188 bytes, 192 (M2TS) or 204, from the first packet on or, with `within`,
-// from a place in the first `within` bytes.
-function transport(b, within) {
+// MPEG-TS: packets in a row, each starting with its sync byte and saying that
+// it holds something or that it is a null packet, in packets of 188 bytes, 192
+// (M2TS) or 204. Five of them from the first packet on; with `within`, from a
+// place in the first `within` bytes, sixteen, or five that end the file, `rest`
+// bytes long, and one of them at least goes on with what an earlier one
+// started: many a long text holds a letter G that far apart a few times over,
+// and a page of even lines does so often, each with a letter behind it.
+function transport(b, within, rest) {
   const starts = (at) => b[at] === 0x47 && ((b[at + 3] & 0x30) !== 0 || ((b[at + 1] & 0x1f) === 0x1f && b[at + 2] === 0xff));
+  const most = within ? 16 : 5;
+  const goesOn = (at, n, size) => Array.from({ length: n }, (_, k) => b[at + k * size + 1]).some((second) => second < 0x20);
   for (const size of [188, 192, 204]) {
     for (let at = 0; at < (within || size) && at + 4 * size + 3 < b.length; at++) {
       let n = 0;
-      while (n < 5 && starts(at + n * size)) n++;
-      if (n === 5) return true;
+      while (n < most && starts(at + n * size)) n++;
+      if ((n === most || (n >= 5 && at + n * size + 3 >= rest)) && (!within || goesOn(at, n, size))) return true;
     }
   }
   return false;
@@ -363,7 +368,7 @@ const TABLE = [...MARKED, ...STREAMS];
 // DV that starts inside a frame. ffmpeg's demuxers find that start
 // themselves.
 const LATER = [
-  { format: "mpegts", test: (b) => transport(b, b.length) },
+  { format: "mpegts", test: (b, rest) => transport(b, b.length, rest) },
   { format: "mpeg", test: program },
   { format: "mxf", test: (b) => b.subarray(0, SCAN + MXF.length).includes(MXF_KEY) },
   { format: "dv", test: sequences },

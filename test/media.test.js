@@ -50,7 +50,7 @@ const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 // `n` frames of `length` bytes, each starting with `header`.
 const frames = (header, length, n = 4) => Buffer.concat(Array(n).fill(Buffer.concat([Buffer.from(header), Buffer.alloc(length - header.length, 0x11)])));
 const ebml = (type) => Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x80 | (7 + type.length), 0x42, 0x86, 0x81, 1, 0x42, 0x82, 0x80 | type.length]), latin(type)]);
-const packetsOf = (size, first = 0) => Buffer.concat([Buffer.alloc(first), ...Array(6).fill(Buffer.concat([Buffer.from([0x47]), Buffer.alloc(size - 1, 0xff)]))]);
+const packetsOf = (size, first = 0) => Buffer.concat([Buffer.alloc(first), ...Array(6).fill(Buffer.concat([Buffer.from([0x47, 1, 0, 0x10]), Buffer.alloc(size - 4, 0xff)]))]);
 // Bytes of no kind, as a part of a packet or a recorder's own head can be.
 const junk = (length) => Buffer.alloc(length, 0x55);
 // A pack of an MPEG-PS, as MPEG-2 and as MPEG-1 have it, and a packet.
@@ -182,11 +182,59 @@ test("a stream whose own start lies after other bytes, as far in as ffmpeg looks
   for (const head of [Buffer.concat([junk(1 << 20), packets]), Buffer.concat([junk(1 << 20), pack2, packet(0xe0), packet(0xc0)]), Buffer.concat([junk(65537), mxf]), Buffer.alloc(5000, 0x47), Buffer.concat([packet(0xe0), junk(500)])]) {
     assert.throws(() => told(head), { message: /^Cannot read it: it is not a kind of file musicfit reads/ });
   }
+  // Nor fifteen that look like packets in the middle of other bytes, nor a
+  // long page that holds a letter G at the distance of a packet, however often.
+  for (const size of [188, 192, 204]) {
+    const some = junk(300_000);
+    for (let n = 0; n < 15; n++) some.write("\x47\x01\x00\x10", 9000 + n * size, "latin1");
+    assert.throws(() => told(some), { message: /^Cannot read it: it is not a kind of file musicfit reads/ }, `fifteen ${size} apart`);
+    const page = Buffer.from(`<!DOCTYPE html>\n${"a page of text, ".repeat(20_000)}`);
+    for (let n = 0; n < 60; n++) page.write("Gxx1", 9000 + n * size, "latin1");
+    assert.throws(() => told(page), { message: /^Cannot read it: it is not a kind of file musicfit reads/ }, `a page with letters ${size} apart`);
+  }
   const line = (n) => `#EXTINF:6.0,\nhttps://example.com/G/${String(n).padStart(4, "0")}.ts?token=`;
   for (const size of [188, 192, 204]) {
     const list = `#EXTM3U\n${Array.from({ length: 20 }, (_, n) => `${line(n).padEnd(size - 1, "Gx")}\n`).join("")}`;
     assert.throws(() => told(Buffer.from(list)), { message: /^Cannot read it: it is an HLS playlist, a list of other files/ }, `lines of ${size}`);
   }
+});
+
+test("each part of a kind's mark counts: a file with all but one of them is not told as that kind", () => {
+  const file = at("almost.mp3");
+  const told = (...parts) => {
+    fs.writeFileSync(file, Buffer.concat(parts));
+    return tell("it", file).format;
+  };
+  const none = (name, ...parts) => assert.throws(() => told(...parts), { message: /^Cannot read it: it is not a kind of file musicfit reads/ }, name);
+  // Packets that hold nothing, and are no null packets by their number.
+  const other = Buffer.from(nulls(6));
+  for (let n = 0; n < 6; n++) other[n * 188 + 2] = 0xfe;
+  none("empty packets of a program", other);
+  // The five sequences of a DV: four of them, and five with one byte of the
+  // third one's header changed.
+  const sequences = (n) => Buffer.concat([junk(9000), ...Array.from({ length: n }, () => Buffer.concat([Buffer.from([0x1f, 7, 0, 0x3f]), junk(11996)]))]);
+  assert.equal(told(sequences(5)), "dv");
+  none("four sequences", sequences(4));
+  for (const [byte, value] of [[0, 0x1e], [1, 0x06], [2, 1], [3, 0x3e]]) {
+    const changed = sequences(5);
+    changed[9000 + 2 * 12000 + byte] = value;
+    none(`byte ${byte} of a sequence`, changed);
+  }
+  // The sectors of a Video CD: two of them, and more with a pack and no packet.
+  const sector = Buffer.concat([pack2, packet(0xe0, 2324 - pack2.length - 6)]);
+  assert.equal(told(junk(100), sectors(Buffer.concat([sector, sector, sector]))), "mpeg");
+  none("two sectors", junk(100), sectors(Buffer.concat([sector, sector])));
+  none("packs alone", junk(100), sectors(Buffer.concat(Array(5).fill(Buffer.concat([pack2, junk(2324 - pack2.length)])))));
+  // The handler of an MPEG-PS in a MOV: its words elsewhere in one, and in a
+  // file with no box.
+  assert.equal(told(packed(pack2)), "mpeg");
+  assert.equal(told(box("free", latin("mhlrMPEG")), box("moov", Buffer.alloc(8)), box("mdat", pack2)), "mov");
+  none("a text with a handler's words", latin("some notes on hdlr\0\0\0\0mhlrMPEG and the like\n"));
+  // An MP3 behind a tag whose size is a plain number, with the key of an MXF
+  // in its cover, as far in as one is looked for.
+  const mp3 = frames([0xff, 0xfb, 0x90, 0], 417);
+  const body = Buffer.concat([latin("APIC"), junk(1000), HEADS.mxf[0], junk(149_000)]);
+  assert.equal(told(latin("ID3\x04\0\0"), u32(body.length), body, mp3), "mp3");
 });
 
 test("the README names every kind of file the table reads, as a refusal names them, and SKILL.md says what the refusals of the others mean", () => {
