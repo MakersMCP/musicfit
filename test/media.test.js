@@ -350,6 +350,12 @@ test("an MP3 or an AAC behind an ID3v2 tag whose size is written as a plain numb
     assert.deepEqual(told(tag(length), mp3), { format: "mp3", skip: 10 + length }, String(length));
     assert.deepEqual(told(tag(length), aac), { format: "aac", skip: 10 + length }, String(length));
   }
+  // The size of a tag written as the format has it, 384 in bytes of seven
+  // bits, reads as 768 as a plain number, where a later frame of the sound
+  // starts: the sound is read from its first one, right behind the tag or
+  // after some other bytes.
+  const sound = frames([0xff, 0xfb, 0x14, 0], 96, 60);
+  for (const between of [0, 96]) assert.deepEqual(told(tag(384, Buffer.from([0, 0, 3, 0])), junk(between), sound), { format: "mp3", skip: 10 + 384 + between }, `${between} bytes between`);
   // Sound that starts anywhere but at the tag's end, a tag as long as the file
   // or longer, and another kind behind such a tag are none.
   for (const length of [odd, even]) {
@@ -364,7 +370,11 @@ test("an MP3 or an AAC behind an ID3v2 tag whose size is written as a plain numb
     ffmpeg(["-f", "lavfi", "-i", "sine=f=440:r=48000:d=2", "-c:a", codec, "-ac", "2", ...more, bare]);
     const plain = await decode(bare);
     assert.ok(plain.some((x) => Math.abs(x) > 0.05), name);
-    for (const length of [odd, even]) {
+    // Behind a small cover the frames lie near enough for the look further
+    // in to find them too, and LAME's first one, which says how much of the
+    // sound is its own delay, is of another kind than the next ones. 200 and
+    // 1000 have a byte past 127, as odd has; 300 and 3900 have none.
+    for (const length of [odd, even, 200, 300, 1000, 3900]) {
       fs.writeFileSync(file, Buffer.concat([tag(length), fs.readFileSync(bare)]));
       const behind = await decode(file);
       assert.ok(Buffer.from(behind.buffer, behind.byteOffset, behind.byteLength).equals(Buffer.from(plain.buffer, plain.byteOffset, plain.byteLength)), `${name} behind ${length}: ${behind.length / 2} samples, ${plain.length / 2} without`);

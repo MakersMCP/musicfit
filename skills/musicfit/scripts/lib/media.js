@@ -450,7 +450,15 @@ function telling(fd, size) {
   const text = start.toString("latin1", 0, nul < 0 ? start.length : nul);
   const list = LISTS.find(([mark]) => mark.test(text));
   if (list) return { list: `${list[1]}, ${list[2] || "a list of other files for ffmpeg to open"}` };
-  return among(STREAMS) || behindPlainTag(fd, size) || among(LATER, further());
+  // Of a stream told by the tag's size as the format has it and one behind
+  // that size as a plain number, the one that starts first is the file's: the
+  // first frame LAME writes is of another kind than the next ones, which the
+  // look further in finds behind it, and a size read as a plain number can end
+  // on any later frame.
+  const stream = among(STREAMS);
+  const plain = behindPlainTag(fd, size);
+  if (plain && !(stream && stream.skip <= plain.skip)) return plain;
+  return stream || among(LATER, further());
 }
 
 // What the file `at`, a whole path, is (see telling()): { format, skip }.
