@@ -2739,7 +2739,14 @@ test("a file of the user's behind the name of a run's hidden folder, or of .tmp 
   }
 });
 
-test("where a umask of 002 lets a group write, only the run's user may write in its hidden folder and in .old there, and nobody else look into .tmp, with no change of a mode, which could take a team's group off or be refused; the files put in place, and a folder kept for people to take files out of, have the access the umask gives", posix, async () => {
+// Where no mode with the setgid bit may be given to a folder, as in a systemd
+// service with RestrictSUIDSGID=yes, whose system answers one with EPERM.
+const withoutSetgid = (fchmodSync) => (fd, mode) => {
+  if (mode & 0o6000) throw Object.assign(new Error("EPERM: operation not permitted, fchmod"), { code: "EPERM" });
+  return fchmodSync(fd, mode);
+};
+
+test("where a umask of 002 lets a group write, only the run's user may write in its hidden folder and in .old there, and nobody else look into .tmp, with no change of a mode, which could take a team's group off or be refused; the files put in place, and a folder kept for people to take files out of, have the access the umask gives, the folder also where the system refuses a mode with the setgid bit of a team's folder", posix, async () => {
   const was = process.umask(0o002);
   const { renameSync, fchmodSync } = fs;
   try {
@@ -2775,38 +2782,46 @@ test("where a umask of 002 lets a group write, only the run's user may write in 
     await (await filled()).commit();
     assert.deepEqual([old, changes], [shut, 0]);
     assert.deepEqual(WRITES.map((name) => mode(path.join(folder, name))), WRITES.map(() => "664"));
-    // The third move puts the new fitted.wav in; at the fourth, another
-    // program has put a file of its own there, so the earlier one is kept.
-    const run = await filled();
-    let count = 0;
-    fs.renameSync = (from, to) => {
-      if (++count === 4) {
-        fs.rmSync(path.join(folder, "fitted.wav"));
-        fs.writeFileSync(path.join(folder, "fitted.wav"), "another program's\n");
-        throw Object.assign(new Error("not now"), { code: "EIO" });
-      }
-      return renameSync(from, to);
-    };
-    await assert.rejects(run.commit(), /could not be put back: it is in .*musicfit-kept-/);
-    const [kept, ...others] = fs.readdirSync(folder).filter((name) => name.startsWith("musicfit-kept-"));
-    assert.deepEqual([others, mode(path.join(folder, kept)), mode(path.join(folder, kept, ".old"))], [[], open, open]);
-    assert.deepEqual(fs.readdirSync(path.join(folder, kept)).sort(), [".old", "musicfit-kept.txt"]);
+    for (const [chmod, gives] of [[fchmodSync, open], [withoutSetgid(fchmodSync), open.slice(1)]]) {
+      // A good fit there again, after the round before.
+      Object.assign(fs, { renameSync, fchmodSync: chmod });
+      fs.rmSync(path.join(folder, "fitted.wav"));
+      await (await filled()).commit();
+      // The third move puts the new fitted.wav in; at the fourth, another
+      // program has put a file of its own there, so the earlier one is kept.
+      const run = await filled();
+      let count = 0;
+      fs.renameSync = (from, to) => {
+        if (++count === 4) {
+          fs.rmSync(path.join(folder, "fitted.wav"));
+          fs.writeFileSync(path.join(folder, "fitted.wav"), "another program's\n");
+          throw Object.assign(new Error("not now"), { code: "EIO" });
+        }
+        return renameSync(from, to);
+      };
+      await assert.rejects(run.commit(), /could not be put back: it is in .*musicfit-kept-/);
+      const [kept, ...others] = fs.readdirSync(folder).filter((name) => name.startsWith("musicfit-kept-"));
+      assert.deepEqual([others, mode(path.join(folder, kept)), mode(path.join(folder, kept, ".old"))], [[], gives, gives]);
+      assert.deepEqual(fs.readdirSync(path.join(folder, kept)).sort(), [".old", "musicfit-kept.txt"]);
+      fs.rmSync(path.join(folder, kept), { recursive: true });
+    }
   } finally {
     Object.assign(fs, { renameSync, fchmodSync });
     process.umask(was);
   }
 });
 
-test("a folder of the user's own that a team may write in, moved to the name of a run's hidden folder before the run holds it, keeps its files and its access where it has any, and is shut to the others before the run works in it where it is empty", posix, () => {
+test("a folder of the user's own that a team may write in, moved to the name of a run's hidden folder before the run holds it, keeps its files and its access where it has any, and is shut to the others before the run works in it where it is empty, also where the system refuses a mode with the setgid bit it has", posix, () => {
   const folder = goodFit("own-hidden");
-  const { mkdirSync } = fs;
+  const { mkdirSync, fchmodSync } = fs;
   const mode = (at) => (fs.statSync(at).mode & 0o777).toString(8);
   // Moves the folder made aside and one of the user's own to its name.
-  const swapped = (files) => {
-    const own = path.join(dir, `own-hidden-${files.length}`);
+  let n = 0;
+  const swapped = (files, has = 0o775) => {
+    const own = path.join(dir, `own-hidden-${++n}`);
     mkdirSync(own);
     for (const name of files) fs.writeFileSync(path.join(own, name), "mine\n");
-    fs.chmodSync(own, 0o775);
+    fs.chmodSync(own, has);
     fs.mkdirSync = (at, ...rest) => {
       const made = mkdirSync(at, ...rest);
       if (!PART.test(at)) return made;
@@ -2824,14 +2839,17 @@ test("a folder of the user's own that a team may write in, moved to the name of 
     const [name] = fs.readdirSync(folder).filter((each) => PART.test(path.sep + each));
     assert.deepEqual([mode(path.join(folder, name)), fs.readdirSync(path.join(folder, name))], ["775", ["letter.txt"]]);
     fs.rmSync(path.join(folder, name), { recursive: true });
-    swapped([]);
-    const run = out.begin(folder);
-    const hidden = path.dirname(run.file("fitted.wav"));
-    assert.deepEqual([mode(hidden), fs.readdirSync(hidden)], ["755", [".tmp"]]);
-    run.abort();
-    assert.ok(!fs.existsSync(hidden));
+    for (const [has, chmod] of [[0o775, fchmodSync], [0o2775, withoutSetgid(fchmodSync)]]) {
+      swapped([], has);
+      fs.fchmodSync = chmod;
+      const run = out.begin(folder);
+      const hidden = path.dirname(run.file("fitted.wav"));
+      assert.deepEqual([mode(hidden), fs.readdirSync(hidden)], ["755", [".tmp"]]);
+      run.abort();
+      assert.ok(!fs.existsSync(hidden));
+    }
   } finally {
-    fs.mkdirSync = mkdirSync;
+    Object.assign(fs, { mkdirSync, fchmodSync });
   }
 });
 

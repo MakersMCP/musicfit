@@ -487,11 +487,19 @@ function sureOfName(held) {
 function shut(held) {
   if (held.fd === null) return;
   const { mode } = fs.fstatSync(held.fd);
-  if (!(mode & 0o022)) return;
-  try {
-    fs.fchmodSync(held.fd, mode & 0o7755);
-  } catch {
-    // Its disk keeps no modes, or lets nobody change one.
+  if (mode & 0o022) setMode(held.fd, mode & 0o7755);
+}
+// Gives a folder held a mode, or the same without its setgid bit where that
+// one is refused: a systemd service with RestrictSUIDSGID=yes may give no mode
+// that has the bit, and the folder kept the mode it had, one to shut open to
+// others' writing and one kept for people shut to them (kit lessons 3.37).
+function setMode(fd, mode) {
+  for (const each of [mode, mode & 0o777]) {
+    try {
+      return fs.fchmodSync(fd, each);
+    } catch {
+      // Its disk keeps no modes, or lets nobody change one.
+    }
   }
 }
 // Opens one that stays, for people to take files out of, and .old in it (`old`)
@@ -503,7 +511,7 @@ function reopen(hidden, old) {
     fs.mkdirSync(open);
     const { mode } = fs.lstatSync(open);
     fs.rmdirSync(open);
-    for (const { fd } of [old, hidden]) if (fd !== null) fs.fchmodSync(fd, mode & 0o7777);
+    for (const { fd } of [old, hidden]) if (fd !== null) setMode(fd, mode & 0o7777);
   } catch {
     // They stay shut to others.
   }
