@@ -143,9 +143,10 @@ test("each format of the table is told by the file's own first bytes, also behin
   }
   const none = `Cannot read it: it is not a kind of file musicfit reads, or it is cut short or damaged. It reads ${READS}: turn any other into one of them first`;
   // Text, bytes with no mark, a document type no Matroska file has, a
-  // RIFF of another kind, a JPEG XL in its box, a raw H.264 stream, a
-  // tag with nothing after it, and three MP3 frames after other bytes.
-  const others = [latin("some notes\n"), Buffer.alloc(5000), Buffer.alloc(5000, 0xff), ebml("other"), latin("RIFF\0\0\0\0ACONanih"), Buffer.concat([box("JXL ", Buffer.from([0x0d, 0x0a, 0x87, 0x0a])), box("ftyp", latin("jxl \0\0\0\0jxl "))]), Buffer.from([0, 0, 0, 1, 0x67, 0x42]), id3(), Buffer.concat([Buffer.alloc(100, 0x55), frames([0xff, 0xfb, 0x90, 0], 417, 3), Buffer.alloc(100, 0x55)])];
+  // Matroska's header cut before its type, a RIFF of another kind, a JPEG
+  // XL in its box, a raw H.264 stream, a tag with nothing after it, and
+  // three MP3 frames after other bytes.
+  const others = [latin("some notes\n"), Buffer.alloc(5000), Buffer.alloc(5000, 0xff), ebml("other"), ebml("matroska").subarray(0, 9), latin("RIFF\0\0\0\0ACONanih"), Buffer.concat([box("JXL ", Buffer.from([0x0d, 0x0a, 0x87, 0x0a])), box("ftyp", latin("jxl \0\0\0\0jxl "))]), Buffer.from([0, 0, 0, 1, 0x67, 0x42]), id3(), Buffer.concat([Buffer.alloc(100, 0x55), frames([0xff, 0xfb, 0x90, 0], 417, 3), Buffer.alloc(100, 0x55)])];
   for (const [i, body] of others.entries()) {
     fs.writeFileSync(file, body);
     assert.throws(() => tell("it", file), { message: none }, `other ${i}`);

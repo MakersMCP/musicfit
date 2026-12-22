@@ -230,8 +230,8 @@ function sequences(b) {
 }
 
 // Matroska and WebM: an EBML header whose document type, its element
-// 0x4282, is one of the two, or that gives none. Any other type is no file
-// of theirs, and ffmpeg prints it as it stands in the file.
+// 0x4282, is one of the two, or that is whole and gives none. Any other type
+// is no file of theirs, and ffmpeg prints it as it stands in the file.
 function matroska(b) {
   if (!bytes(b, 0, [0x1a, 0x45, 0xdf, 0xa3])) return false;
   // A size of 1 to 8 bytes, whose first bit set says how many.
@@ -253,7 +253,7 @@ function matroska(b) {
     if (id === 2 && b[at] === 0x42 && b[at + 1] === 0x82) return ["matroska", "webm"].includes(b.toString("latin1", held.end, held.end + held.n).replace(/\0+$/, ""));
     at = held.end + held.n;
   }
-  return true;
+  return header.end + header.n <= b.length;
 }
 
 // An animated PNG: a PNG with an acTL chunk before its first IDAT.
