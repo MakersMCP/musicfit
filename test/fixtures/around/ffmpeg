@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs the ffmpeg on PATH, and leaves a line with the arguments of each call
+# in $MUSICFIT_TEST_STATE. Once, before the first call that has the word
+# $MUSICFIT_TEST_AT among them, or after it where $MUSICFIT_TEST_WHEN is
+# "after", it runs $MUSICFIT_TEST_DO, a line of the shell, as another program
+# changes a file or a folder of the run's while it works.
+echo "$*" >> "$MUSICFIT_TEST_STATE"
+now=
+for arg do
+  if [ "$arg" = "$MUSICFIT_TEST_AT" ] && [ ! -e "$MUSICFIT_TEST_STATE.done" ]; then
+    : > "$MUSICFIT_TEST_STATE.done"
+    now=${MUSICFIT_TEST_WHEN:-before}
+  fi
+done
+if [ "$now" = before ]; then eval "$MUSICFIT_TEST_DO"; fi
+ffmpeg "$@"
+status=$?
+if [ "$now" = after ]; then eval "$MUSICFIT_TEST_DO"; fi
+exit $status

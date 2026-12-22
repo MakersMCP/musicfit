@@ -13,7 +13,10 @@ const test = require("node:test");
 const { writeWav } = require("./synth");
 const { fixture, outDir, dir } = require("./helpers");
 const out = require("../skills/musicfit/scripts/lib/out");
-const { fit } = require("../skills/musicfit/scripts/lib/fit");
+const { fit, files } = require("../skills/musicfit/scripts/lib/fit");
+const { decode, measure } = require("../skills/musicfit/scripts/lib/audio");
+const { probe } = require("../skills/musicfit/scripts/lib/video");
+const { cut } = require("../skills/musicfit/scripts/lib/params");
 // A note as FIT.md writes it: on one line, its Markdown escaped, as a
 // folder's path can hold a character Markdown reads.
 const { md, oneLine } = require("../skills/musicfit/scripts/lib/report");
@@ -1028,6 +1031,324 @@ test("a link put at the out folder's name while the run works is not gone throug
   await assert.rejects(late.commit(), { message: `Could not put the new files in ${folder}: ${LINK}. ${folder} is as it was.` });
   assert.deepEqual(snapshot(elsewhere), before);
   assert.deepEqual(fs.readdirSync(dir).filter((e) => e.startsWith(".musicfit-")), []);
+});
+
+// A folder to run in, with a track and, where `there` says so, an earlier fit
+// in fits/one, whose files are only as musicfit records them.
+async function placeAt(at, there) {
+  fs.mkdirSync(path.join(at, "fits"), { recursive: true });
+  fs.writeFileSync(path.join(at, "song.wav"), `the track of ${path.basename(at)}\n`);
+  if (there) await (await fitted(out.begin(path.join(at, "fits", "one")), `earlier, of ${path.basename(at)}`)).commit();
+}
+async function fitted(run, what) {
+  for (const name of ["fitted.wav", "seams.png", "FIT.md"]) fs.writeFileSync(run.file(name), `${name}, ${what}\n`);
+  await out.record(run, { musicfit: "test", file: "fitted.wav" });
+  return run;
+}
+// Every file below a folder, by its path from there, and what is in it.
+const filesBelow = (folder) =>
+  Object.fromEntries(
+    fs
+      .readdirSync(folder, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.join(entry.parentPath, entry.name))
+      .sort()
+      .map((at) => [path.relative(folder, at), fs.readFileSync(at, "utf8")]),
+  );
+// Has `act` done right after the first call of a function of fs that `is`
+// picks.
+function after(name, is, act) {
+  const real = fs[name];
+  fs[name] = (...args) => {
+    const did = real(...args);
+    if (is(...args)) {
+      fs[name] = real;
+      act();
+    }
+    return did;
+  };
+}
+
+// The folders whose name can come to stand for another one while a run works:
+// which each is of such a place, whether the run was started in the place and
+// names its out folder from there, and what is said of it.
+const WAYS = {
+  "the folder the run was started in": { of: ".", inside: true, says: () => "the folder musicfit runs in was moved or removed, or another came in its place, while the run worked" },
+  "the folder its track is in": { of: ".", track: true, says: (at) => `the folder ${path.join(at, "song.wav")} is in was moved or removed, or another came in its place, while the run worked` },
+  "the folder above its out folder": { of: "fits", says: (at, there) => `another folder came in ${there ? "its place" : `the place of ${path.join(at, "fits")}`} while the run worked` },
+  "its out folder": { of: path.join("fits", "one"), says: (at, there, kind) => (kind === "link" ? LINK : "another folder came in its place while the run worked") },
+};
+// The steps at which one does: `turn` has the name stand for the other.
+const FIRST = "Cannot write to";
+const LAST = "Could not put the new files in";
+const failing = (run, err) => (run.abort(), run.explain(err));
+const TURNED = {
+  "before it looks at its out folder": { says: FIRST, go: async (run, turn, { to, files }) => (turn(), out.claim(to, WRITES, files, run.way)) },
+  "before it writes its first file": { says: FIRST, go: async (run, turn) => (turn(), run.file("fitted.wav")) },
+  "before it writes a later one": {
+    says: FIRST,
+    go: async (run, turn) => {
+      await fitted(run, "new");
+      turn();
+      try {
+        run.file("mix.wav");
+      } catch (err) {
+        throw failing(run, err);
+      }
+    },
+  },
+  "before ffmpeg writes a later one": {
+    says: FIRST,
+    go: async (run, turn) => {
+      await fitted(run, "new");
+      turn();
+      throw failing(run, new Error("ffmpeg: it cannot open its output"));
+    },
+  },
+  "before its reports name the files it removes": { says: FIRST, go: async (run, turn) => (await fitted(run, "new"), turn(), run.removes(WRITES)) },
+  "before its files go in": { says: LAST, go: async (run, turn) => (await fitted(run, "new"), turn(), run.commit()) },
+  "once it has made its out folder": { says: LAST, there: false, go: async (run, turn, { target }) => (await fitted(run, "new"), after("mkdirSync", (at) => at === target, turn), run.commit()) },
+  "as it waits for its turn in the folder another run made there": {
+    says: LAST,
+    there: false,
+    go: async (run, turn, { target }) => {
+      await fitted(run, "new");
+      fs.mkdirSync(target);
+      fs.writeFileSync(path.join(target, out.LOCK), `${require("node:os").hostname()} ${process.pid}\n`);
+      const went = run.commit();
+      turn();
+      return went;
+    },
+  },
+  "once it has its turn there": { says: LAST, go: async (run, turn, { target }) => (await fitted(run, "new"), after("openSync", (at) => at === path.join(target, out.LOCK), turn), run.commit()) },
+  "right before it holds the folders it moves files between": { says: LAST, there: true, go: async (run, turn) => (await fitted(run, "new"), after("mkdirSync", (at) => OLD.test(at), turn), run.commit()) },
+  "once its files are in": { says: null, go: async (run, turn) => (await fitted(run, "new"), after("rmdirSync", (at) => PART.test(at), turn), run.commit()) },
+};
+
+test("where the name of the folder a run was started in, of its track's, of the one above its out folder or of the out folder itself comes to stand for another folder while the run works, by a link or as that one is moved there, the run makes, moves and removes nothing in it, takes no fit there for its own earlier one, and says what became of the folder", posix, async () => {
+  const from = process.cwd();
+  const calls = Object.fromEntries(["mkdirSync", "openSync", "renameSync", "rmSync", "rmdirSync", "unlinkSync", "writeFileSync"].map((name) => [name, fs[name]]));
+  const root = path.join(fs.realpathSync(dir), "ways");
+  const dead = deadPid();
+  let n = 0;
+  for (const [which, way] of Object.entries(WAYS)) {
+    for (const [when, step] of Object.entries(TURNED)) {
+      for (const there of [true, false]) {
+        if (step.there === !there) continue;
+        // A folder that comes to a free name is another run's.
+        if (!there && which === "its out folder") continue;
+        for (const kind of ["link", "folder"]) {
+          const label = `${which}, by a ${kind}, ${when}, an earlier fit ${there ? "there" : "not there"}`;
+          const at = path.join(root, String(++n), "project");
+          const other = path.join(root, String(n), "other");
+          for (const place of [at, other]) await placeAt(place, there);
+          // What killed runs left in the other one long ago.
+          for (const home of there ? ["fits", path.join("fits", "one")] : ["fits"]) {
+            const killed = path.join(other, home, `.musicfit-part-${dead}-aaaaaaaa`);
+            fs.mkdirSync(path.join(killed, ".tmp"), { recursive: true });
+            fs.writeFileSync(path.join(killed, "fitted.wav"), "of a killed run\n");
+            age(killed, 20);
+          }
+          const name = path.resolve(at, way.of);
+          const comes = path.resolve(other, way.of);
+          const own = filesBelow(name);
+          const others = filesBelow(comes);
+          const acts = [];
+          const turn = () => {
+            fs.renameSync(name, `${name}-was`);
+            if (kind === "link") fs.symlinkSync(comes, name);
+            else fs.renameSync(comes, name);
+            // All that is made, moved or removed by a name in it from here on.
+            for (const [call, real] of Object.entries(calls)) {
+              fs[call] = (...args) => {
+                const reads = call === "openSync" && typeof args[1] === "number";
+                if (!reads && args.some((arg) => typeof arg === "string" && `${byName(arg)}/`.startsWith(`${name}/`))) acts.push(`${call} ${args[0]}`);
+                return real(...args);
+              };
+            }
+          };
+          const target = path.join(at, "fits", "one");
+          const to = way.inside ? path.join("fits", "one") : target;
+          const files = way.track ? [path.join(at, "song.wav")] : [];
+          try {
+            if (way.inside) process.chdir(at);
+            const run = out.begin(to, files);
+            const went = step.go(run, turn, { to, files, target });
+            if (step.says) await assert.rejects(went, { message: `${step.says} ${to}: ${way.says(at, there, kind)}${step.says === LAST ? `. ${to} is as it was.` : ""}` }, label);
+            else await went;
+            run.abort();
+          } finally {
+            process.chdir(from);
+            Object.assign(fs, calls);
+          }
+          assert.deepEqual(acts, [], label);
+          assert.deepEqual(filesBelow(kind === "link" ? comes : name), others, label);
+          if (!step.says) continue;
+          // Its lock stays there, for the next run to take over.
+          const was = filesBelow(`${name}-was`);
+          delete was[path.relative(name, path.join(target, out.LOCK))];
+          assert.deepEqual(was, own, label);
+        }
+      }
+    }
+  }
+});
+
+// Runs the command with an ffmpeg that has `act`, a line of the shell, done
+// once: before its first call with the word `at` among its arguments, or
+// `when` it is "after", right after it. `calls` are the arguments of each call.
+function around(args, { at, act, when = "before", cwd }) {
+  const state = path.join(dir, `around-${process.hrtime.bigint()}`);
+  const env = { ...process.env, FFMPEG_PATH: path.join(FIXTURES, "around", "ffmpeg"), MUSICFIT_TEST_STATE: state, MUSICFIT_TEST_AT: at, MUSICFIT_TEST_WHEN: when, MUSICFIT_TEST_DO: act };
+  const run = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", timeout: 300000, env });
+  return { ...run, calls: fs.readFileSync(state, "utf8").trimEnd().split("\n") };
+}
+
+test("a run whose start folder is moved away before it looks at its out folder, with a link to another project at its name, or whose out folder is in one that another folder took the name of, stops there: it reads nothing more and changes nothing in the other one", posix, () => {
+  const root = path.join(dir, "moved-project");
+  const [project, other] = [["project", "house"], ["other", "stop"]].map(([name, song]) => {
+    fs.mkdirSync(path.join(root, name, "fits", "one"), { recursive: true });
+    fs.copyFileSync(fixture(song).file, path.join(root, name, "song.wav"));
+    return path.join(root, name);
+  });
+  const first = spawnSync(process.execPath, [CLI, "song.wav", "--analyze"], { cwd: other, encoding: "utf8" });
+  assert.equal(first.status, 0, first.stderr);
+  // As a run killed while it put its files in place left its lock.
+  fs.writeFileSync(path.join(other, "fits", "one", out.LOCK), killedLock(deadPid()));
+  const before = filesBelow(other);
+  const fits = path.join(project, "fits");
+  const above = around(["song.wav", "--analyze", "--out", path.join(fits, "one")], { cwd: project, at: "-version", act: `mv '${fits}' '${fits}-was' && mv '${path.join(other, "fits")}' '${fits}'` });
+  assert.equal(above.stderr, `musicfit: Cannot write to ${path.join(fits, "one")}: another folder came in its place while the run worked\n`);
+  assert.deepEqual(above.calls, ["-version"]);
+  fs.renameSync(fits, path.join(other, "fits"));
+  assert.deepEqual(filesBelow(other), before);
+  const run = around(["song.wav", "--analyze"], { cwd: project, at: "-version", act: `mv '${project}' '${project}-was' && ln -s other '${project}'` });
+  assert.equal(run.stderr, "musicfit: Cannot write to musicfit-song.analysis: the folder musicfit runs in was moved or removed, or another came in its place, while the run worked\n");
+  assert.deepEqual([above.status, run.status], [1, 1]);
+  assert.deepEqual(run.calls, ["-version"]);
+  assert.deepEqual(filesBelow(other), before);
+  assert.deepEqual(fs.readdirSync(`${project}-was`).sort(), ["fits-was", "song.wav"]);
+});
+
+test("the folder of a file the run was given is the one it was in as the run looked at the file first, before the run begins to write", posix, () => {
+  const at = path.join(fs.realpathSync(dir), "kept-home");
+  fs.mkdirSync(at);
+  const track = path.join(at, "song.wav");
+  fs.copyFileSync(fixture("house").file, track);
+  const folder = path.join(at, "fit");
+  files(track, { analyze: true, out: folder });
+  fs.renameSync(at, `${at}-was`);
+  fs.cpSync(`${at}-was`, at, { recursive: true });
+  const run = out.begin(folder, [track]);
+  assert.throws(() => run.file("FIT.md"), { message: `Cannot write to ${folder}: the folder ${track} is in was moved or removed, or another came in its place, while the run worked` });
+  run.abort();
+  require("../skills/musicfit/scripts/lib/given").forgetGiven();
+  assert.deepEqual(fs.readdirSync(at), ["song.wav"]);
+});
+
+// A film of a test picture with no sound, `seconds` long.
+function filmOf(name, seconds) {
+  const film = path.join(dir, name);
+  const made = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", `testsrc2=s=160x96:r=25:d=${seconds}`, "-c:v", "mpeg4", film], { encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  return film;
+}
+
+// What a run says of a file it was given that is not the one it read.
+const WRITTEN = "it changed while the run worked. Run it again once nothing writes to it";
+const OTHER = "another file came in its place while the run worked";
+
+test("a run whose track, voice or video another program writes over, or puts another file in the place of, while the run works puts no file in place: it says which one and what to do, and the earlier files stay", posix, () => {
+  const folder = goodFit("written-over");
+  const before = snapshot(folder);
+  const own = { "track.wav": fixture("house").file, "voice.wav": fixture("voice").file, "film.mp4": filmOf("written-over-own.mp4", 12) };
+  const next = { "track.wav": fixture("stop").file, "voice.wav": fixture("lofi").file, "film.mp4": filmOf("written-over-next.mp4", 13) };
+  const at = path.join(dir, "written-over-files");
+  fs.mkdirSync(at);
+  const [track, voice, video] = Object.keys(own).map((name) => path.join(at, name));
+  for (const [file, does, why] of [
+    [track, (from) => `cat '${from}' > '${track}'`, WRITTEN],
+    [voice, (from) => `cp '${from}' '${voice}.new' && mv '${voice}.new' '${voice}'`, OTHER],
+    [video, (from) => `cat '${from}' > '${video}'`, WRITTEN],
+  ]) {
+    for (const name of Object.keys(own)) fs.copyFileSync(own[name], path.join(at, name));
+    const run = around([track, "--length", "12", "--hit", "8", "--voice", voice, "--video", video, "--out", folder], { at: file, when: "after", act: does(next[path.basename(file)]) });
+    assert.equal(run.status, 1, `${file}: ${run.stderr}`);
+    assert.equal(run.stderr.trimEnd().split("\n").pop(), `musicfit: Cannot read ${cut(file)}: ${why}`);
+    assert.deepEqual(snapshot(folder), before, file);
+  }
+  assert.deepEqual(fs.readdirSync(dir).filter((e) => e.startsWith(".musicfit-")), []);
+  // The README says so, and SKILL.md quotes these words and those of a folder.
+  const words = (...at) => fs.readFileSync(path.join(__dirname, "..", ...at), "utf8").replace(/\s+/g, " ");
+  assert.ok(words("README.md").includes("When another program writes over one of them while the run works, as a second render to the same name does, or puts another file in its place, the run fails and names it, as the fit would hold parts of two files."));
+  const line = words("skills", "musicfit", "SKILL.md").split(" - ").find((each) => each.startsWith('"it changed while the run worked"'));
+  const said = [WRITTEN, OTHER, ...Object.values(WAYS).map(({ says }) => says("", true, "folder"))];
+  for (const [, quote] of line.matchAll(/"([^"]+)"/g)) assert.ok(said.some((each) => each.includes(quote)), quote);
+});
+
+test("a file the run was given is looked at again each time the run or its ffmpeg opens it, right after ffmpeg read it, whatever ffmpeg says of a file that was written over meanwhile, and once more with the run's turn in its out folder; a later run of the same process may be given another file by its name", posix, async () => {
+  const film = filmOf("asked-again.mp4", 2);
+  const [house, stop] = [fixture("house").file, fixture("stop").file];
+  const state = path.join(dir, "asked-again");
+  const calls = () => (fs.existsSync(state) ? fs.readFileSync(state, "utf8").split("\n").filter((call) => call && call !== "-version").length : 0);
+  // Each step has a file of its own, gone after it, as a file that is not
+  // there is one to read no more.
+  let n = 0;
+  const step = async (from, work, act = {}) => {
+    const file = path.join(dir, `asked-again-${++n}${path.extname(from)}`);
+    fs.copyFileSync(from, file);
+    fs.rmSync(`${state}.done`, { force: true });
+    const env = { ...process.env };
+    Object.assign(process.env, { FFMPEG_PATH: path.join(FIXTURES, "around", "ffmpeg"), MUSICFIT_TEST_STATE: state, MUSICFIT_TEST_AT: act.at || "", MUSICFIT_TEST_WHEN: act.when || "", MUSICFIT_TEST_DO: act.does ? act.does(file) : "" });
+    try {
+      await work(file, { message: `Cannot read ${cut(file)}: ${WRITTEN}` });
+    } finally {
+      for (const name of Object.keys(process.env)) if (!Object.hasOwn(env, name)) delete process.env[name];
+      Object.assign(process.env, env);
+      fs.rmSync(file, { force: true });
+    }
+  };
+  // As the run looks at its files, twice where a time in frames waits for the
+  // video's rate.
+  await step(house, (file, says) => {
+    files(file, { length: 12 });
+    fs.copyFileSync(stop, file);
+    assert.throws(() => files(file, { length: 12 }), says);
+  });
+  // As it tells what kind of file it is, and before each start of ffmpeg.
+  await step(house, async (file, says) => {
+    await decode(file, { rate: 24000, channels: 1 });
+    fs.writeFileSync(file, "no sound\n");
+    await assert.rejects(decode(file), says);
+    const before = calls();
+    await assert.rejects(measure(new Float32Array(9600)), says);
+    assert.equal(calls(), before, "ffmpeg was started");
+  });
+  // Once ffmpeg has read it to its end, and once it could not.
+  await step(house, (file, says) => assert.rejects(decode(file), says), { at: "48000", when: "after", does: (file) => `cat '${stop}' > '${file}'` });
+  await step(film, (file, says) => assert.rejects(probe(file), says), { at: "framecrc", when: "before", does: (file) => `head -c 9000 '${film}' > '${file}'` });
+  // With the lock in hand, before any of the earlier files moves.
+  await step(house, async (file, says) => {
+    const place = path.join(dir, "asked-again-place");
+    await placeAt(place, true);
+    const own = filesBelow(place);
+    const folder = path.join(place, "fits", "one");
+    files(file, { length: 12 });
+    const run = await fitted(out.begin(folder, [file]), "new");
+    after("openSync", (at) => at === path.join(folder, out.LOCK), () => fs.copyFileSync(stop, file));
+    await assert.rejects(run.commit(), says);
+    assert.deepEqual(filesBelow(place), own);
+  });
+  // Two runs refused one after the other, each for what its own file holds.
+  await step(house, async (file) => {
+    const said = [];
+    for (const text of ["no sound\n", "nor any in here\n"]) {
+      fs.writeFileSync(file, text);
+      await assert.rejects(fit(file, { analyze: true, out: path.join(dir, "asked-again-fit") }), (err) => said.push(err.message) > 0);
+    }
+    assert.equal(said[1], said[0]);
+    assert.doesNotMatch(said[0], /changed/);
+  });
 });
 
 // Runs `body` with each path that `whose` gives a user for, by its number,

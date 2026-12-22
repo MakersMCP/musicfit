@@ -15,6 +15,8 @@ const { CHUNK, breathe } = require("./breathe");
 const { programPath, placesOf, isBare, wholePath } = require("./program");
 const { damaged, boxes, inColor, plain, failure, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 const { tell } = require("./media");
+const { keepGiven, changedGiven } = require("./given");
+const { cut } = require("./params");
 const { SHORT } = require("./errors");
 
 const RATE = 48000;
@@ -58,12 +60,31 @@ function handedOn() {
 // protocol, and never a full path.
 const where = (file) => whole(file);
 
+// Refuses a file of the user's that is no longer the one the run first looked
+// at, asked before the run opens it (given.js). A track is read twice, for its
+// sound and for its beat, and a video again and again until the fit is laid
+// under its picture: where another program wrote its next mix or its next
+// render to that name in between, the fit was neither file's, with exit code 0.
+function asGiven(file) {
+  const why = keepGiven(file);
+  if (why) throw notAsGiven(file, why);
+}
+// The same of every file the run was given: before each call of ffmpeg and
+// after it, so that what ffmpeg says of a file that was written over as it read
+// it is not told as damage of the file's own, and as the run's files go in.
+function allAsGiven() {
+  const changed = changedGiven();
+  if (changed) throw notAsGiven(changed.file, changed.why);
+}
+const notAsGiven = (file, why) => unusable(`Cannot read ${cut(file)}: ${why}`);
+
 // How every call opens a file of the user's: `format`, the format its own
 // first bytes tell now (see tell() in media.js), which refuses a file of no
 // kind musicfit reads, and `input`, ffmpeg's arguments for it: past the bytes
 // before it, as that format, by its full path. The run's own files are
 // opened by their names, from their own folder, as the MP4 they are.
 function opening(file) {
+  asGiven(file);
   const { format, skip } = tell(file, where(file));
   return { format, input: [...(skip ? ["-skip_initial_bytes", String(skip)] : []), "-f", format, "-i", where(file)] };
 }
@@ -252,8 +273,9 @@ function answered(r) {
   return r.signal ? `it was stopped by ${r.signal}` : `it printed nothing and exited with ${r.code}`;
 }
 
-// An error for an ffmpeg that could not be used, marked, so what reads
-// ffmpeg's words of a failure leaves it as it is.
+// An error for an ffmpeg that could not be used, or was not started as a file
+// it was to read is not the one given any more, marked, so what reads ffmpeg's
+// words of a failure leaves it as it is.
 const unusable = (message, more) => Object.assign(new Error(message), { unstarted: true }, more);
 
 // The error for the ffmpeg at `file`, with `words` that say what happened
@@ -487,8 +509,17 @@ function stopChildren() {
 // the call writes, if any, and `cwd` the folder to run it in, if not this one.
 // The ffmpeg it runs is found and asked its version before the first call
 // (see ready()), so one that cannot be used stops the run before any work.
-function run(args, input, options = {}) {
-  return ready().then((file) => call(file, args, input, options));
+async function run(args, input, options = {}) {
+  const file = await ready();
+  allAsGiven();
+  try {
+    const ran = await call(file, args, input, options);
+    allAsGiven();
+    return ran;
+  } catch (err) {
+    if (!err.unstarted && !err.stopped) allAsGiven();
+    throw err;
+  }
 }
 
 function call(file, args, input, { writes = null, cwd } = {}) {
@@ -699,4 +730,4 @@ async function measureFile(file) {
   return summary(stderr);
 }
 
-module.exports = { RATE, decode, unreadSound, encodeWav, gone, measure, measureFile, opening, quoted, ready, run, reason, stopChildren, where };
+module.exports = { RATE, asGiven, allAsGiven, decode, unreadSound, encodeWav, gone, measure, measureFile, opening, quoted, ready, run, reason, stopChildren, where };

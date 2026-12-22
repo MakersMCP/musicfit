@@ -18,9 +18,10 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { oneLine, toJson } = require("./report");
 const { cut } = require("./params");
-const { quoted, stopChildren } = require("./audio");
+const { allAsGiven, quoted, stopChildren } = require("./audio");
 const { ownLines } = require("./unread");
-const { throughLink } = require("./links");
+const { holdWay } = require("./links");
+const { homeOf, ofFile } = require("./given");
 
 // The names musicfit writes in its folder.
 const OUTPUTS = ["fitted.wav", "mix.wav", "cues.json", "seams.png", "FIT.md"];
@@ -68,9 +69,12 @@ function rightful(s, home) {
 // one on the way as the user named the out folder.
 const named = (dir, folder) => (folder === path.resolve(dir) ? "it" : path.isAbsolute(dir) ? folder : path.relative(process.cwd(), folder) || folder);
 
-// Why musicfit writes nothing to `dir` over a link, in the words that follow
-// the folder's name in a refusal, or null (links.js).
-const linked = (dir, files) => throughLink(dir, { kit: "musicfit", files });
+// The way to the out folder `dir` for a run that reads `files`, held from the
+// moment it is made (links.js). Its wrong() is asked before each step that
+// makes, moves or removes something in that folder or around it: it says why
+// musicfit writes nothing there, over a link or as the folder is no longer the
+// one it was, in the words that follow the folder's name in a refusal, or null.
+const wayTo = (dir, files = []) => holdWay(dir, { kit: "musicfit", files: files.filter(Boolean), homeOf });
 
 // Whether the folder to write to can be made, checked before any work so a
 // run does not fail at its end over it (and so a recursive mkdir is never
@@ -78,12 +82,12 @@ const linked = (dir, files) => throughLink(dir, { kit: "musicfit", files });
 // exists has to be one, and one this user may write in and enter. A link to
 // a folder that is not there on the way is refused, and so is a drive or a
 // share that is not there, and a folder on the way that may not be entered,
-// and the folder where a link leads to it that musicfit does not follow
-// (linked()). A name too long for its disk is refused before this
-// (pastDisk()).
-function writable(dir, inputs) {
-  const link = linked(dir, inputs);
-  if (link) throw new Error(`Cannot write to ${dir}: ${link}`);
+// and the folder where a link leads to it that musicfit does not follow, or
+// where it is not the one it was as the run began (`way`, see wayTo()). A name
+// too long for its disk is refused before this (pastDisk()).
+function writable(dir, way = wayTo(dir)) {
+  const wrong = way.wrong();
+  if (wrong) throw new Error(`Cannot write to ${dir}: ${wrong}`);
   let at = path.resolve(dir);
   while (!fs.existsSync(at)) {
     let s = null;
@@ -121,24 +125,25 @@ const isFolder = (at) => {
 
 // The text of a small file of its own, or null for anything else: a link
 // is not followed out of its folder, and a pipe or a device is never opened
-// to wait on, which would hold the run where no stop is heard.
+// to wait on, which would hold the run where no stop is heard (ofFile() in
+// given.js).
 function readSmall(at, most = 16 << 20) {
   const s = lstat(at);
   if (!s || !s.isFile() || s.size > most) return null;
-  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
-  let fd;
   try {
-    fd = fs.openSync(at, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    const t = fs.fstatSync(fd);
-    if (!t.isFile() || t.size > most) return null;
-    const bytes = Buffer.alloc(t.size);
-    let got = 0;
-    for (let n; got < bytes.length && (n = fs.readSync(fd, bytes, got, bytes.length - got, got)); ) got += n;
-    return bytes.toString("utf8", 0, got);
+    return ofFile(
+      at,
+      (fd, { size }) => {
+        if (size > most) return null;
+        const bytes = Buffer.alloc(size);
+        let got = 0;
+        for (let n; got < bytes.length && (n = fs.readSync(fd, bytes, got, bytes.length - got, got)); ) got += n;
+        return bytes.toString("utf8", 0, got);
+      },
+      { follow: false },
+    );
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -265,21 +270,21 @@ function digest(at) {
   const key = path.resolve(at);
   const known = digests.get(key);
   if (id !== null && known && known.id === id) return known.hex;
-  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
-  let fd;
   try {
-    fd = fs.openSync(at, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    if (!fs.fstatSync(fd).isFile()) return null;
-    const sum = crypto.createHash("sha256");
-    const block = Buffer.allocUnsafe(1 << 20);
-    for (let n; (n = fs.readSync(fd, block, 0, block.length, null)); ) sum.update(block.subarray(0, n));
-    const hex = sum.digest("hex");
-    digests.set(key, { id, hex });
+    const hex = ofFile(
+      at,
+      (fd) => {
+        const sum = crypto.createHash("sha256");
+        const block = Buffer.allocUnsafe(1 << 20);
+        for (let n; (n = fs.readSync(fd, block, 0, block.length, null)); ) sum.update(block.subarray(0, n));
+        return sum.digest("hex");
+      },
+      { follow: false },
+    );
+    if (hex !== null) digests.set(key, { id, hex });
     return hex;
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -332,16 +337,16 @@ const and = (names) => (names.length === 1 ? names[0] : `${names.slice(0, -1).jo
 // not there to say whose files the others are. A lock a killed run left is
 // undone first, and one that goes stale meanwhile too, so the folder is read
 // only when it holds one run's files. A folder or a pipe under the lock's
-// name is no lock a run made, and place() says so. A link that came to the
-// folder's place, or to its way, since the run began is not gone through:
-// what a killed run left behind it is another folder's (linked()).
-async function commitDone(dir, files) {
+// name is no lock a run made, and place() says so. What came to the folder's
+// place, or to its way, since the run began, a link or another folder, is not
+// gone through: what a killed run left there is another folder's (`way`).
+async function commitDone(dir, way) {
   const target = path.resolve(dir);
   const at = path.join(target, LOCK);
   const started = Date.now();
   for (;;) {
-    const link = linked(dir, files);
-    if (link) throw new Error(`Cannot write to ${dir}: ${link}`);
+    const wrong = way.wrong();
+    if (wrong) throw new Error(`Cannot write to ${dir}: ${wrong}`);
     const left = undoKilled(target);
     if (left) throw new Error(`Cannot write to ${dir}: ${halfDoneBy(dir, left)}, or give another --out`);
     const s = lstat(at);
@@ -353,11 +358,12 @@ async function commitDone(dir, files) {
 // Checked before any work, for the names this run writes and the files it
 // reads: the folder can be written, none of those names is a folder there
 // or a file that is not the earlier run's as it wrote it, and no input is
-// a file this run replaces or removes once it ends well.
-async function claim(dir, writes, inputs = []) {
-  writable(dir, inputs.filter(Boolean));
+// a file this run replaces or removes once it ends well. `way` is the run's
+// own, held since it began.
+async function claim(dir, writes, inputs = [], way = wayTo(dir, inputs)) {
+  writable(dir, way);
   if (!fs.existsSync(path.resolve(dir))) return;
-  await commitDone(dir, inputs.filter(Boolean));
+  await commitDone(dir, way);
   for (const name of writes) {
     const s = lstat(path.join(dir, name));
     if (s && s.isDirectory()) throw new Error(`${path.join(dir, name)} is a folder, and this run writes its ${name} there: move it, or give another --out`);
@@ -658,7 +664,7 @@ const unfinished = new Set();
 let hooked = false;
 
 // begin(dir, inputs): a run that writes in `dir`, with the files it reads,
-// for the look at links as it writes (linked()). file(name) is where it
+// and the way to that folder held from now on (wayTo()). file(name) is where it
 // writes an output, scratch(name) where it keeps what is not one; the hidden
 // folder both are in is made by the first of them. removes(writes) names the
 // earlier run's files in `dir` that a run writing `writes` does not make
@@ -670,7 +676,7 @@ let hooked = false;
 function begin(dir, inputs = []) {
   const state = {
     dir,
-    inputs: inputs.filter(Boolean),
+    way: wayTo(dir, inputs),
     target: path.resolve(dir),
     work: null,
     hidden: null,
@@ -681,7 +687,7 @@ function begin(dir, inputs = []) {
     file: (name) => path.join(open(state), name),
     scratch: (name) => path.join(room(state), name),
     removes: async (writes) => {
-      await commitDone(state.dir, state.inputs);
+      await commitDone(state.dir, state.way);
       return (state.removing = earlier(state.target).filter((name) => !writes.includes(name)));
     },
     commit: () => commit(state),
@@ -713,8 +719,8 @@ function open(state) {
     sure(state.hidden);
     return state.work;
   }
-  const link = linked(state.dir, state.inputs);
-  if (link) throw told(new Error(`Cannot write to ${state.dir}: ${link}`));
+  const wrong = state.way.wrong();
+  if (wrong) throw told(new Error(`Cannot write to ${state.dir}: ${wrong}`));
   const home = fs.existsSync(state.target) ? state.target : path.dirname(state.target);
   const missing = [];
   for (let at = home; !fs.existsSync(at) && path.dirname(at) !== at; at = path.dirname(at)) missing.push(at);
@@ -954,24 +960,34 @@ async function commit(state) {
     throw settled(state, err);
   }
   // The earlier files, and the hidden folder with them. The run has ended
-  // well by now, and nothing from here on may say otherwise.
+  // well by now, and nothing from here on may say otherwise. What killed runs
+  // left goes only from the folders this run began with.
   clearAway(state);
-  sweep(state.target);
-  sweep(path.dirname(state.target));
+  for (const folder of [state.target, path.dirname(state.target)]) if (!state.way.wrong()) sweep(folder);
 }
 
 // Why a commit could not put the files in place, as `reason` to go after
 // "Could not put the new files in <dir>: ", and what to do about it.
 const failed = (reason, advice = null) => Object.assign(new Error(reason), { reason, advice });
 
+// Stops a commit where a link or another folder came to the out folder's place,
+// or to its way, while the run worked (wayTo()).
+function sureOfWay({ way }) {
+  const wrong = way.wrong();
+  if (wrong) throw failed(wrong);
+}
+
 // The message of a commit that failed. One that left files where they do
 // not belong has said so itself; any other has put every earlier file
-// back, and the run's own files go now.
+// back, and the run's own files go now. A step that failed as a folder's name
+// leads elsewhere is told as that.
 function settled(state, err) {
   if (err.told) return err;
   abort(state);
   if (err.stopped) return told(new Error(`stopped, so ${asWas(state)}`));
-  const reason = err.reason || plainly(err);
+  // A file the run was given that is no longer the one it read.
+  if (err.unstarted) return told(explain(state, err));
+  const reason = err.reason || state.way.wrong() || plainly(err);
   return told(new Error(`Could not put the new files in ${state.dir}: ${reason}. ${asWas(state)}${err.advice ? `; ${err.advice}` : ""}.`));
 }
 
@@ -986,6 +1002,7 @@ async function place(state) {
   const started = Date.now();
   for (;;) {
     if (state.ended) throw Object.assign(new Error("stopped"), { stopped: true });
+    sureOfWay(state);
     // The out folder, made now when the run is the first to write there.
     if (!fs.existsSync(target)) {
       try {
@@ -995,9 +1012,8 @@ async function place(state) {
         if (err.code !== "EEXIST") throw failed(plainly(err));
       }
     }
-    // A link made there while the run worked.
-    const link = linked(state.dir, state.inputs);
-    if (link) throw failed(link);
+    // What came there in place of the folder made.
+    sureOfWay(state);
     let held = false;
     try {
       held = lock(at);
@@ -1007,10 +1023,13 @@ async function place(state) {
     }
     if (held) {
       try {
+        // Asked last, as what the run's files say is of the files it read.
+        allAsGiven();
         swap(state);
       } finally {
         try {
-          fs.unlinkSync(at);
+          // By its name, so only from the folder it was made in.
+          if (!state.way.wrong()) fs.unlinkSync(at);
         } catch {
           // Gone already.
         }
@@ -1086,7 +1105,9 @@ function swap(state) {
     move(path.join(work, name), path.join(target, name), name, true);
   };
   try {
-    // The files to move were looked for in these very folders.
+    // The files to move were looked for in these very folders, and the out
+    // folder held is the one the run began with.
+    sureOfWay(state);
     held.forEach(sure);
     aside("cues.json");
     for (const name of NAMES.filter((n) => n !== "cues.json")) {
@@ -1272,7 +1293,9 @@ function full(state, code) {
 // that hidden folder when it could not be removed. A message commit() wrote
 // is given as it is. What was there before the run wrote its own file, behind
 // the name of its hidden folder or in it, is told so, as no file of the out
-// folder's is meant.
+// folder's is meant. Where that name is gone with a folder on the way to it, as
+// where the user gives the project another name while the run works, the run
+// says that.
 function explain(state, err) {
   if (err.told) return err;
   const code = ["ENOSPC", "EDQUOT"].includes(err.code) ? err.code : fullDisk(err.said);
@@ -1282,8 +1305,8 @@ function explain(state, err) {
   const there = err.code === "EEXIST" || found;
   let said = err;
   if (code) said = new Error(full(state, code));
-  else if (err.code === "TAKEN") said = new Error(`Cannot write to ${state.dir}: ${err.message}`);
-  else if (state.lost && !state.left) said = new Error(`Cannot write to ${state.dir}: ${taken(HIDDEN, false).message}`);
+  else if (err.code === "TAKEN") said = new Error(`Cannot write to ${state.dir}: ${state.way.wrong() || err.message}`);
+  else if (state.lost && !state.left) said = new Error(`Cannot write to ${state.dir}: ${state.way.wrong() || taken(HIDDEN, false).message}`);
   else if (inside && (state.taken || there)) said = new Error(`Cannot write to ${state.dir}: ${state.taken ? taken(HIDDEN).message : "a file that is not this run's came to its hidden folder"}`);
   else if (state.work && WHY[err.code] && typeof err.path === "string" && err.path.startsWith(state.work + path.sep)) said = new Error(`Cannot write to ${state.dir}: ${WHY[err.code]}`);
   else if (state.work) {

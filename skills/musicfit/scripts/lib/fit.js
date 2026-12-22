@@ -8,8 +8,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { RATE, decode, encodeWav, measure, measureFile, ready, quoted, where } = require("./audio");
+const { RATE, asGiven, decode, encodeWav, measure, measureFile, ready, quoted, where } = require("./audio");
 const { tell } = require("./media");
+const { forgetGiven } = require("./given");
 const { probe, fits, ownSound, pastEnd, encodeAac, mux, mark, fpsText, PAST } = require("./video");
 const { RATE: ANALYSIS_RATE } = require("./analyze");
 const { analyzeInThread } = require("./thread");
@@ -156,7 +157,11 @@ function files(track, options) {
       throw refused(name, err);
     }
   }
-  for (const name of inputs) tell(cut(name), where(name));
+  // Each kept as it is now, before it is opened for the first time.
+  for (const name of inputs) {
+    asGiven(name);
+    tell(cut(name), where(name));
+  }
   // With room for what the run makes in it.
   const dir = outDir(track, options);
   const past = pastDisk(path.resolve(dir), ROOM);
@@ -167,6 +172,15 @@ function files(track, options) {
 // end, fade, bpm, meter, out, analyze, log }. Without fps, frames count at
 // the video's frame rate with a video, and at 30 without one.
 async function fit(track, options) {
+  try {
+    return await oneFit(track, options);
+  } finally {
+    // The next fit of this process may be given another file by the same name.
+    forgetGiven();
+  }
+}
+
+async function oneFit(track, options) {
   files(track, options);
   const dir = outDir(track, options);
   const writes = options.analyze ? ["cues.json", "seams.png", "FIT.md"] : ["fitted.wav", ...(options.voice ? ["mix.wav"] : []), ...(options.video ? ["video.mp4"] : []), "cues.json", "seams.png", "FIT.md"];
@@ -177,7 +191,7 @@ async function fit(track, options) {
     // An ffmpeg that cannot be used stops the run before it looks at the
     // out folder.
     await ready();
-    await claim(dir, writes, inputs);
+    await claim(dir, writes, inputs, run.way);
     const o = { ...options, warnings: [...(options.warnings || [])] };
     // The video is read before any work, so one that cannot take this fit
     // is refused first.
