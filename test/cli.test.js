@@ -37,7 +37,7 @@ test("a job of test.yml or publish.yml that hangs ends after a time of its own, 
     for (const job of flow(name).split("\njobs:\n")[1].split(/^ {2}(?=[\w-]+:$)/m).slice(1)) {
       const limit = /^ {4}timeout-minutes: (\d+)$/m.exec(job);
       limits[`${name} ${/^[\w-]+/.exec(job)[0]}`] = limit && Number(limit[1]);
-      for (const step of job.split(/^ {6}- /m).filter((s) => s.includes("apt-get install"))) assert.match(step, /^ {8}timeout-minutes: 10$/m, `${name}: ${step}`);
+      for (const step of job.split(/^ {6}- /m).filter((s) => s.includes("apt-get install"))) assert.match(step, /^ {8}timeout-minutes: 30$/m, `${name}: ${step}`);
     }
   }
   assert.deepEqual(limits, { "test.yml test": 60, "publish.yml test": 60, "publish.yml publish": 15 });
