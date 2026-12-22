@@ -80,32 +80,52 @@ const seconds = (spans) => spans.reduce((sum, [from, to]) => sum + (to - from), 
 // from it, which no command typed with the address in it fetches here.
 const ADDRESS = /^[a-z][a-z0-9+.-]*:\/\//i;
 
+// The files a run reads.
+const inputsOf = (track, options) => [track, options.voice, options.video].filter((name) => name !== undefined && name !== null);
+
+// What the folder the run was started in refuses, before any work, which
+// build() could not know: a folder whose path the system does not give, whole
+// paths given or not; a file whose whole path from there, as ffmpeg is given
+// it, is longer than any file's; and an out folder whose whole path leaves no
+// room for what the run makes in it. An address names no file, which files()
+// says. Nothing on the disk is read, and the command asks as it takes its
+// parameters (musicfit.js), so a --params-once file stays where one of these
+// refuses them.
+function fromStart(track, options) {
+  try {
+    process.cwd();
+  } catch (err) {
+    if (err.code === "ENOENT") throw new Error("The folder musicfit was started in is not there any more: run it from one that is there");
+    // The system names no folder past 4095 bytes.
+    if (["ENOBUFS", "ERANGE", "ENAMETOOLONG"].includes(err.code)) throw new Error("The folder musicfit was started in has a path longer than the system takes: run it from a folder nearer the root");
+    // Or it keeps that folder's name from the run, as macOS does of one the
+    // terminal has no permission for (EPERM).
+    throw new Error(`The system does not give the path of the folder musicfit was started in (${err.code}): run it from another folder`);
+  }
+  for (const name of inputsOf(track, options)) {
+    const size = Buffer.byteLength(where(name));
+    if (size > PATH_MOST && !ADDRESS.test(name)) throw new Error(`Cannot read ${cut(name)}: from the folder musicfit runs in its whole path is ${size} bytes, longer than any file's path: give it from a folder nearer the root`);
+  }
+  const dir = outDir(track, options);
+  const size = Buffer.byteLength(path.resolve(dir));
+  if (size > OUT_MOST) throw new Error(`Cannot write to ${cut(dir)}: from the folder musicfit runs in its whole path is ${size} bytes, and an out folder takes at most ${OUT_MOST}, as musicfit makes paths up to ${ROOM} bytes longer in it: give ${options.out ? "a shorter --out" : "a folder with --out"}, or run musicfit from a folder nearer the root`);
+}
+
 // Every input is looked at before any work, and one that is not there, is
 // a folder, a pipe or a device, may not be read, or is of no kind musicfit
 // reads (see tell() in media.js) is refused by its name. ffmpeg 8 says "Error
 // opening input: Permission denied" and names the file only on the line
 // after it, one of the closing lines reason() in audio.js leaves out, so
 // the run could not tell the track from the voice or the video. The out
-// folder's path is looked at with them, as build() could not: whole, from
-// the folder the run started in, and by the disk each path is on or would be
-// made on, which has a bound of its own on a name (pastDisk() in out.js).
+// folder's path is looked at with them, as build() could not: each path by
+// the disk it is on or would be made on, which has a bound of its own on a
+// name (pastDisk() in out.js).
 function files(track, options) {
   if (typeof track !== "string" || !track) throw new Error("Give one track, for example: musicfit track.mp3 --length 30");
-  try {
-    process.cwd();
-  } catch (err) {
-    if (err.code === "ENOENT") throw new Error("The folder musicfit was started in is not there any more: run it from one that is there");
-    // The system names no folder past 4095 bytes, whole paths given or not.
-    if (["ENOBUFS", "ERANGE", "ENAMETOOLONG"].includes(err.code)) throw new Error("The folder musicfit was started in has a path longer than the system takes: run it from a folder nearer the root");
-    throw err;
-  }
-  const inputs = [track, options.voice, options.video].filter((name) => name !== undefined && name !== null);
+  fromStart(track, options);
+  const inputs = inputsOf(track, options);
   for (const name of inputs) {
     if (ADDRESS.test(name) && !fs.existsSync(name)) throw new Error(`Cannot read ${quoted(name)}: musicfit reads files, not addresses, so give it the file saved from that address`);
-    // As ffmpeg is given it, whole from the folder the run started in, which
-    // build() could not know.
-    const size = Buffer.byteLength(where(name));
-    if (size > PATH_MOST) throw new Error(`Cannot read ${cut(name)}: from the folder musicfit runs in its whole path is ${size} bytes, longer than any file's path: give it from a folder nearer the root`);
     const past = pastDisk(where(name));
     if (past) throw new Error(`Cannot read ${cut(name)}: ${past}`);
   }
@@ -134,8 +154,6 @@ function files(track, options) {
   for (const name of inputs) tell(cut(name), where(name));
   // With room for what the run makes in it.
   const dir = outDir(track, options);
-  const size = Buffer.byteLength(path.resolve(dir));
-  if (size > OUT_MOST) throw new Error(`Cannot write to ${cut(dir)}: from the folder musicfit runs in its whole path is ${size} bytes, and an out folder takes at most ${OUT_MOST}, as musicfit makes paths up to ${ROOM} bytes longer in it: give ${options.out ? "a shorter --out" : "a folder with --out"}, or run musicfit from a folder nearer the root`);
   const past = pastDisk(path.resolve(dir), ROOM);
   if (past) throw new Error(`Cannot write to ${cut(dir)}: ${past}: give another --out`);
 }
@@ -503,4 +521,4 @@ async function make(track, options, run, video, writes) {
   return { cues: c, analysis: a, plan: p };
 }
 
-module.exports = { fit, files, slug, outDir, ADDRESS };
+module.exports = { fit, files, fromStart, slug, outDir, ADDRESS };

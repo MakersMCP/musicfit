@@ -1367,6 +1367,60 @@ test("a run that has put its files in place ends well, though its own hidden fol
   for (const name of ["fitted.wav", "seams.png", "FIT.md"]) assert.equal(fs.readFileSync(path.join(folder, name), "utf8"), `new ${name}\n`);
 });
 
+// Node 24's fs.rmSync gives up without an error, and leaves the folder, once
+// something in it is gone before it comes to it. The other process here has
+// the names of 400 files in the hidden folder, and removes them from the
+// moment the run removes the folder.
+const EMPTIES = `const fs = require("fs"); const path = require("path");
+const [folder, go] = process.argv.slice(1);
+const names = fs.readdirSync(folder);
+process.stdout.write("ready");
+while (!fs.existsSync(go));
+for (const name of names) try { fs.unlinkSync(path.join(folder, name)); } catch {}`;
+
+test("a hidden folder that a removal leaves without an error, as Node 24's does where another process empties it meanwhile, is removed again, and one that stays is told as there", async () => {
+  const folder = goodFit("left-quietly");
+  const before = snapshot(folder);
+  const begun = () => {
+    const run = out.begin(folder);
+    fs.writeFileSync(run.file("fitted.wav"), "new\n");
+    return run;
+  };
+  const hidden = () => fs.readdirSync(folder).filter((e) => e.startsWith(".musicfit-part-"));
+  for (let round = 0; round < 3; round++) {
+    const run = begun();
+    const work = path.join(folder, hidden()[0]);
+    for (let i = 0; i < 400; i++) fs.writeFileSync(path.join(work, `f${i}`), "");
+    const go = path.join(dir, `left-quietly-go-${round}`);
+    const other = spawn(process.execPath, ["-e", EMPTIES, work, go], { stdio: ["ignore", "pipe", "inherit"] });
+    const over = new Promise((resolve) => other.once("exit", resolve));
+    await new Promise((resolve) => other.stdout.once("data", resolve));
+    fs.writeFileSync(go, "");
+    run.abort();
+    await over;
+    assert.deepEqual(snapshot(folder), before, `round ${round}`);
+  }
+  // The same on every Node: a first removal that ends without a word, and one
+  // that never removes the folder.
+  const real = fs.rmSync;
+  try {
+    let asked = 0;
+    fs.rmSync = (at, ...rest) => (asked++ ? real(at, ...rest) : undefined);
+    begun().abort();
+    assert.equal(asked, 2);
+    assert.deepEqual(snapshot(folder), before);
+    fs.rmSync = () => {};
+    const stays = begun();
+    const [name] = hidden();
+    assert.equal(stays.abort(), path.join(folder, name));
+    assert.deepEqual(hidden(), [name]);
+    real(path.join(folder, name), { recursive: true });
+  } finally {
+    fs.rmSync = real;
+  }
+  assert.deepEqual(snapshot(folder), before);
+});
+
 test("a run whose hidden folder cannot be removed says so, when its commit fails and when it fails before", async () => {
   const real = { rmSync: fs.rmSync, openSync: fs.openSync, writeFileSync: fs.writeFileSync };
   // The hidden folder stays, as one in a folder that may not be changed does.

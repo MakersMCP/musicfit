@@ -406,17 +406,26 @@ function rename(from, to) {
 
 // Removes a file or a folder with all it holds. Returns whether it is gone:
 // a file held open (on Windows), or a folder that may not be changed, keeps
-// it, and the run says so.
+// it, and the run says so. Node 24's rmSync() gives up without an error, and
+// leaves the rest, once something in a folder is gone before it comes to it,
+// as when another run removes the same one: what is still there after such a
+// removal is removed again, up to five times over 1.5 s.
 function remove(at) {
-  try {
-    fs.rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  } catch {
-    // Told by what is left.
-  }
-  try {
-    return !lstat(at);
-  } catch {
-    return false;
+  for (let tries = 1; ; tries++) {
+    let failed = false;
+    try {
+      fs.rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // Told by what is left.
+      failed = true;
+    }
+    try {
+      if (!lstat(at)) return true;
+    } catch {
+      return false;
+    }
+    if (failed || tries > 5) return false;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * tries);
   }
 }
 
@@ -895,11 +904,17 @@ const OUT_MOST = PATH_MOST - ROOM;
 // Why nothing can be at `target`, a whole path, on the disk it is on or
 // would be made on, in the words that follow its name in a refusal, or null.
 // The disk is asked, by lstat, which answers ENAMETOOLONG where an open or a
-// mkdir would and makes nothing. It stops at the first folder that is not
-// there, so each name after the last that is there is asked for right under
-// that one. The system answers the same where a whole path is longer than it
-// takes, 1023 bytes on macOS, so a path as long, but of names of one letter,
-// is asked first, `room` bytes longer for what a run makes in an out folder.
+// mkdir would and makes nothing. The system answers the same where a whole
+// path is longer than it takes, 1023 bytes on macOS, so a path as long, but
+// of names of one letter, is asked first, `room` bytes longer for what a run
+// makes in an out folder. A path through a link that leads nowhere is asked
+// for beside that link, as the system follows the link to a name of its own,
+// which can be too long as well. lstat stops at the first folder that is not
+// there, so a name after it is asked for right under the last that is: each
+// one of an out folder's, as a run makes them all on that folder's disk, and
+// the first alone of a file to read, as a folder that is not there can be a
+// disk's that is not mounted, which may take a name that this one does not.
+// Such a file is one that is not there.
 function pastDisk(target, room = 0) {
   const asked = (at) => {
     try {
@@ -911,13 +926,16 @@ function pastDisk(target, room = 0) {
   };
   let at = target;
   while (asked(at) !== "there" && path.dirname(at) !== at) at = path.dirname(at);
-  // A link that leads nowhere, or a drive that is not there, which whatever
-  // looks at the path next says.
-  if (!fs.existsSync(at)) return null;
+  // A link that leads nowhere, or a drive that is not there.
+  const nowhere = !fs.existsSync(at);
+  const from = nowhere ? path.dirname(at) : at;
   const size = Buffer.byteLength(target);
-  const rest = size + room - Buffer.byteLength(at);
-  if (asked(`${at}${`${path.sep}a`.repeat(rest >> 1)}${"a".repeat(rest % 2)}`) === "ENAMETOOLONG") return `its whole path is ${size} bytes${room ? `, ${size + room} with what musicfit makes in it` : ""}, longer than the system takes`;
-  const name = target.slice(at.length).split(path.sep).find((each) => each && asked(`${at}${path.sep}${each}`) === "ENAMETOOLONG");
+  const rest = size + room - Buffer.byteLength(from);
+  if (asked(`${from}${`${path.sep}a`.repeat(rest >> 1)}${"a".repeat(rest % 2)}`) === "ENAMETOOLONG") return `its whole path is ${size} bytes${room ? `, ${size + room} with what musicfit makes in it` : ""}, longer than the system takes`;
+  // Whatever looks at the path next says where it leads.
+  if (nowhere) return null;
+  const names = target.slice(at.length).split(path.sep).filter(Boolean);
+  const name = (room ? names : names.slice(0, 1)).find((each) => asked(`${at}${path.sep}${each}`) === "ENAMETOOLONG");
   return name === undefined ? null : `it holds a name of ${Buffer.byteLength(name)} bytes, ${cut(name)}, longer than its disk takes`;
 }
 

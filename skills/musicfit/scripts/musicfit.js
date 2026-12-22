@@ -3,7 +3,7 @@
 
 const os = require("node:os");
 const path = require("node:path");
-const { fit, files, outDir, ADDRESS } = require("./lib/fit");
+const { fit, files, fromStart, outDir, ADDRESS } = require("./lib/fit");
 const { underVideo, oneLine, toJson } = require("./lib/report");
 const { probe, fpsText } = require("./lib/video");
 const { quoted, stopChildren } = require("./lib/audio");
@@ -568,18 +568,29 @@ async function main() {
     // work: a --params-once file goes once they are taken, before any file
     // or folder is looked at and before any program starts, and stays where
     // musicfit refuses them (lib/params.js takeParams()). Every check here
-    // is of a value's form; the track, the voice, the video and the folder
-    // are looked at once the parameters are taken.
+    // is of a value's form, or of the folder the run was started in, which
+    // comes before a relative path (fit.js fromStart()); the track, the
+    // voice, the video and the folder are looked at once the parameters are
+    // taken.
+    const startable = (taken) => {
+      if (taken.help || taken.version) return taken;
+      try {
+        fromStart(taken.track, taken);
+      } catch (err) {
+        throw Object.assign(err, { exitCode: 1 });
+      }
+      return taken;
+    };
     form = paramsForm(argv, VALUED);
     if (form) {
       options = await takeParams(form, (object) => {
         json = object.json === true;
-        return build(readObject(object));
+        return startable(build(readObject(object)));
       });
     } else {
       const r = readArgv(argv);
       json = r.switches.has("json");
-      options = build(r);
+      options = startable(build(r));
     }
   } catch (err) {
     // Asked for JSON, a caller reading stdout gets it for a wrong argument
@@ -587,10 +598,11 @@ async function main() {
     // stderr after a run made with flags, for the person who typed them.
     // A refusal of a --params-once run says what became of its file.
     if (json) process.stdout.write(toJson({ ok: false, error: err.message }) + "\n");
-    process.stderr.write(params ? stated(err.message) : `${stated(err.message)}\n${USAGE}\n`);
+    const code = err.exitCode === 1 ? 1 : 2;
+    process.stderr.write(params || code === 1 ? stated(err.message) : `${stated(err.message)}\n${USAGE}\n`);
     // The process ends once what it wrote has left it: process.exit() would
     // drop a line still waiting on a pipe that is full.
-    process.exitCode = 2;
+    process.exitCode = code;
     return;
   }
   if (options.help) return void process.stdout.write(`${USAGE}\n`);

@@ -201,7 +201,7 @@ test("the check of names passes over a web address given as the track, --voice o
 // take and NTFS does.
 const BETWEEN = ["é".repeat(128), "日".repeat(99), "é".repeat(200), "\u{1F3B5}".repeat(100)];
 
-test("a name within 255 characters that its disk does not take is told by the disk before any work, in musicfit's words, for the track, --voice, --video and --out, itself or below a folder not made yet, before ffmpeg is looked for and before the video is read for the rate of times in frames, and leaves no folder, the words saying the --params-once file was removed", { skip: takes(BETWEEN[0]) && "the disk of the temp folder takes a name of 256 bytes" }, () => {
+test("a name within 255 characters that its disk does not take is told by the disk before any work, in musicfit's words, for the track, --voice, --video and --out, itself, below a folder and, for --out, below one not made yet, where a track below a folder that is not there is one that is not there, whatever its name, as that folder's disk may take it once mounted, before ffmpeg is looked for and before the video is read for the rate of times in frames, and leaves no folder, the words saying the --params-once file was removed", { skip: takes(BETWEEN[0]) && "the disk of the temp folder takes a name of 256 bytes" }, () => {
   const { file } = fixture("house");
   fs.mkdirSync(path.join(ONCE, "there"), { recursive: true });
   const past = (name) => `it holds a name of ${bytes(name)} bytes, ${cut(name)}, longer than its disk takes`;
@@ -217,7 +217,8 @@ test("a name within 255 characters that its disk does not take is told by the di
   assert.deepEqual(BETWEEN.map(bytes), [256, 297, 400, 400]);
   for (const name of BETWEEN) {
     assert.ok(name.length <= NAME_MOST);
-    for (const track of [name, path.join("there", name, "song.wav"), path.join("not-there", name)]) refused({ track, length: "12", out: "o" }, `Cannot read ${cut(track)}: ${past(name)}`);
+    for (const track of [name, path.join("there", name, "song.wav")]) refused({ track, length: "12", out: "o" }, `Cannot read ${cut(track)}: ${past(name)}`);
+    for (const track of [path.join("not-there", name), path.join(ONCE, "not-there", name, "song.wav")]) refused({ track, length: "12", out: "o" }, `Cannot read ${cut(track)}: no such file`);
     for (const out of [name, path.join("there", name), path.join("not-there", "nor-this", name, "fit")]) refused({ track: file, length: "12", out }, `Cannot write to ${cut(out)}: ${past(name)}: give another --out`);
   }
   const [name] = BETWEEN;
@@ -299,6 +300,14 @@ test("a disk is taken at its word: names of 256 to 765 bytes within 255 characte
     const out = path.join(folder, "n".repeat(250));
     assert.equal(said(song, { out }), `Cannot write to ${cut(out)}: its whole path is 1051 bytes, 1104 with what musicfit makes in it, longer than the system takes: give another --out`);
     assert.equal(said(song, { out: BETWEEN[0] }), `Cannot write to ${cut(BETWEEN[0])}: it holds a name of 256 bytes, ${cut(BETWEEN[0])}, longer than its disk takes: give another --out`);
+    // Through a link that leads nowhere, as to a disk that is not mounted,
+    // which was told as a link to a name too long for its disk.
+    fs.symlinkSync("nowhere", path.join(root, "disk"));
+    const away = sized(path.join(root, "disk"), 1024);
+    assert.equal(said(away, { out: "fit" }), `Cannot read ${cut(away)}: its whole path is 1024 bytes, longer than the system takes`);
+    assert.equal(said(sized(path.join(root, "disk"), 1023), { out: "fit" }), `Cannot read ${cut(sized(path.join(root, "disk"), 1023))}: no such file`);
+    const kept = sized(path.join(root, "disk"), 1024 - ROOM);
+    assert.equal(said(song, { out: kept }), `Cannot write to ${cut(kept)}: its whole path is 971 bytes, 1024 with what musicfit makes in it, longer than the system takes: give another --out`);
   });
 });
 
@@ -402,6 +411,58 @@ test("a run started in a folder that was removed is refused before any work in w
     assert.equal(r.stderr, "musicfit: The folder musicfit was started in is not there any more: run it from one that is there\n");
   }
   assert.ok(!fs.existsSync(out));
+});
+
+test("a --params-once file is left as it was, as the refusal says, where the folder the run was started in refuses it: one that was removed, one whose path the system does not name or does not give, as macOS one the terminal has no permission for, and one that makes the whole path of a track or of an out folder longer than its bound; and a run by the flags says the same with no usage after it", { skip: posix }, () => {
+  const { file } = fixture("house");
+  const root = path.join(dir, "start");
+  const from = (object, flags, words, before = []) => {
+    const job = path.join(dir, "start.json");
+    const text = JSON.stringify(object);
+    fs.writeFileSync(job, text);
+    const r = spawnSync(process.execPath, [...before, CLI, "--params-once", job], { encoding: "utf8", env: NOWHERE });
+    assert.equal(r.stderr, `musicfit: ${words}, and ${cut(job)} was left as it was\n`);
+    assert.equal(r.status, 1);
+    assert.equal(fs.readFileSync(job, "utf8"), text);
+    fs.rmSync(job);
+    const byFlags = spawnSync(process.execPath, [...before, CLI, ...flags], { encoding: "utf8", env: NOWHERE });
+    assert.equal(byFlags.stderr, `musicfit: ${words}\n`);
+    assert.equal(byFlags.status, 1);
+  };
+  const whole = [{ track: file, analyze: true, out: path.join(dir, "never"), json: false }, [file, "--analyze", "--out", path.join(dir, "never")]];
+  const relative = [{ track: "song.wav", analyze: true }, ["song.wav", "--analyze"]];
+  // The system's answers, stood in for: ENOENT of a folder that was removed,
+  // ENOBUFS, ERANGE and ENAMETOOLONG of one past 4095 bytes, and EPERM.
+  const stand = path.join(dir, "start-cwd.js");
+  for (const [code, words] of [
+    ["ENOENT", "The folder musicfit was started in is not there any more: run it from one that is there"],
+    ...["ENOBUFS", "ERANGE", "ENAMETOOLONG"].map((code) => [code, "The folder musicfit was started in has a path longer than the system takes: run it from a folder nearer the root"]),
+    ["EPERM", "The system does not give the path of the folder musicfit was started in (EPERM): run it from another folder"],
+  ]) {
+    fs.writeFileSync(stand, `process.cwd = () => {
+  throw Object.assign(new Error("${code}: uv_cwd"), { code: "${code}", syscall: "uv_cwd" });
+};
+`);
+    for (const [object, flags] of [whole, relative]) from(object, flags, words, ["--require", stand]);
+  }
+  // A folder of 4030 bytes to start in, and names given from it.
+  const start = sized(root, 4030);
+  fs.mkdirSync(start, { recursive: true });
+  const here = process.cwd();
+  try {
+    process.chdir(start);
+    const far = `${"t".repeat(70)}.wav`;
+    from({ track: far, analyze: true, out: path.join(dir, "never") }, [far, "--analyze", "--out", path.join(dir, "never")], `Cannot read ${far}: from the folder musicfit runs in its whole path is ${4031 + far.length} bytes, longer than any file's path: give it from a folder nearer the root`);
+    from({ track: file, analyze: true, out: "o".repeat(60) }, [file, "--analyze", "--out", "o".repeat(60)], `Cannot write to ${"o".repeat(60)}: from the folder musicfit runs in its whole path is 4091 bytes, and an out folder takes at most 4042, as musicfit makes paths up to 53 bytes longer in it: give a shorter --out, or run musicfit from a folder nearer the root`);
+    // An address is told as one, however long.
+    const address = `https://example.com/${"s".repeat(100)}.mp3`;
+    const r = spawnSync(process.execPath, [CLI, address, "--analyze", "--out", path.join(dir, "never")], { encoding: "utf8", env: NOWHERE });
+    assert.equal(r.stderr, `musicfit: Cannot read ${quoted(address)}: musicfit reads files, not addresses, so give it the file saved from that address\n`);
+  } finally {
+    process.chdir(here);
+  }
+  assert.deepEqual(fs.readdirSync(start), []);
+  assert.ok(!fs.existsSync(path.join(dir, "never")));
 });
 
 test("every path ffmpeg is handed is whole, or a name in the hidden folder the call runs in, with a relative track, --voice, --video and --out and with TMPDIR=./tmp, which each call is handed whole too, so what a wrapper in ffmpeg's place makes there is made where it was meant, whatever folder the call runs in, and musicfit itself makes nothing there; the longest path of them is the room an out folder's path leaves", { skip: process.platform === "win32" ? "the wrapper is a shell script" : false }, () => {
