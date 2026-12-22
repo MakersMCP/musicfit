@@ -165,13 +165,14 @@ async function fit(track, options) {
   files(track, options);
   const dir = outDir(track, options);
   const writes = options.analyze ? ["cues.json", "seams.png", "FIT.md"] : ["fitted.wav", ...(options.voice ? ["mix.wav"] : []), ...(options.video ? ["video.mp4"] : []), "cues.json", "seams.png", "FIT.md"];
+  const inputs = [track, options.voice, options.video];
   // Begun first, so a stop while it waits for another run in that folder is said.
-  const run = begin(dir);
+  const run = begin(dir, inputs);
   try {
     // An ffmpeg that cannot be used stops the run before it looks at the
     // out folder.
     await ready();
-    await claim(dir, writes, [track, options.voice, options.video]);
+    await claim(dir, writes, inputs);
     const o = { ...options, warnings: [...(options.warnings || [])] };
     // The video is read before any work, so one that cannot take this fit
     // is refused first.

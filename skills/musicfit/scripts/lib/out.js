@@ -20,6 +20,7 @@ const { oneLine, toJson } = require("./report");
 const { cut } = require("./params");
 const { quoted, stopChildren } = require("./audio");
 const { ownLines } = require("./unread");
+const { throughLink } = require("./links");
 
 // The names musicfit writes in its folder.
 const OUTPUTS = ["fitted.wav", "mix.wav", "cues.json", "seams.png", "FIT.md"];
@@ -63,37 +64,9 @@ function rightful(s, home) {
 // one on the way as the user named the out folder.
 const named = (dir, folder) => (folder === path.resolve(dir) ? "it" : path.isAbsolute(dir) ? folder : path.relative(process.cwd(), folder) || folder);
 
-// Why musicfit writes nothing to `dir` over a link, in the words that
-// follow the folder's name in a refusal, or null. A project or an archive
-// can bring a link, which git, tar and unzip make as this user, and through
-// it a run would write, and remove the files of an earlier run, wherever it
-// leads. So no folder is written to through a link at its own name, nor
-// through one on its way that is in the folder musicfit runs in and leads
-// out of it, nor through one another user put there. Any other link on the
-// way is the system's or the user's own, as /tmp is on a Mac. One that leads
-// nowhere is writable()'s to name.
-function throughLink(dir) {
-  const target = path.resolve(dir);
-  const within = (at, folder) => at === folder || at.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep);
-  for (let at = target; path.dirname(at) !== at; at = path.dirname(at)) {
-    let s;
-    let home;
-    let to;
-    try {
-      s = lstat(at);
-      if (!s || !s.isSymbolicLink()) continue;
-      if (at === target) return "it is a link, and musicfit writes to no folder through one: give the folder itself as --out";
-      home = fs.realpathSync.native(path.dirname(at));
-      to = fs.realpathSync.native(at);
-    } catch {
-      continue;
-    }
-    const here = fs.realpathSync.native(process.cwd());
-    if (within(home, here) && !within(to, here)) return `${named(dir, at)}, on its way, is a link that leads out of the folder musicfit runs in: give the folder itself as --out`;
-    if (!rightful(s, home)) return `${named(dir, at)}, on its way, is a link another user made: give the folder itself as --out`;
-  }
-  return null;
-}
+// Why musicfit writes nothing to `dir` over a link, in the words that follow
+// the folder's name in a refusal, or null (links.js).
+const linked = (dir, files) => throughLink(dir, { kit: "musicfit", files });
 
 // Whether the folder to write to can be made, checked before any work so a
 // run does not fail at its end over it (and so a recursive mkdir is never
@@ -102,10 +75,10 @@ function throughLink(dir) {
 // a folder that is not there on the way is refused, and so is a drive or a
 // share that is not there, and a folder on the way that may not be entered,
 // and the folder where a link leads to it that musicfit does not follow
-// (throughLink()). A name too long for its disk is refused before this
+// (linked()). A name too long for its disk is refused before this
 // (pastDisk()).
-function writable(dir) {
-  const link = throughLink(dir);
+function writable(dir, inputs) {
+  const link = linked(dir, inputs);
   if (link) throw new Error(`Cannot write to ${dir}: ${link}`);
   let at = path.resolve(dir);
   while (!fs.existsSync(at)) {
@@ -165,10 +138,31 @@ function readSmall(at, most = 16 << 20) {
   }
 }
 
+// Whether JSON nests its lists and objects more than 64 deep, where musicfit's
+// nests them a few deep: JSON.parse takes one nested thousands deep, and
+// JSON.stringify of it ends in "Maximum call stack size exceeded".
+function nestsDeep(text) {
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (quoted) {
+      if (c === 0x5c) i++;
+      else if (c === 0x22) quoted = false;
+    } else if (c === 0x22) quoted = true;
+    else if (c === 0x5b || c === 0x7b) {
+      if (++depth > 64) return true;
+    } else if (c === 0x5d || c === 0x7d) depth--;
+  }
+  return false;
+}
+
 // The musicfit cues.json at `at`, or null.
 function cuesAt(at) {
   try {
-    const c = JSON.parse(readSmall(at));
+    const text = readSmall(at);
+    if (nestsDeep(text)) return null;
+    const c = JSON.parse(text);
     return c && typeof c === "object" && c.musicfit ? c : null;
   } catch {
     return null;
@@ -353,8 +347,8 @@ async function commitDone(dir) {
 // or a file that is not the earlier run's as it wrote it, and no input is
 // a file this run replaces or removes once it ends well.
 async function claim(dir, writes, inputs = []) {
-  writable(dir);
-  if (!fs.existsSync(dir)) return;
+  writable(dir, inputs.filter(Boolean));
+  if (!fs.existsSync(path.resolve(dir))) return;
   await commitDone(dir);
   for (const name of writes) {
     const s = lstat(path.join(dir, name));
@@ -408,16 +402,18 @@ function rename(from, to) {
 // a file held open (on Windows), or a folder that may not be changed, keeps
 // it, and the run says so. Node 24's rmSync() gives up without an error, and
 // leaves the rest, once something in a folder is gone before it comes to it,
-// as when another run removes the same one: what is still there after such a
-// removal is removed again, up to five times over 1.5 s.
+// as when another run removes the same one, and for one in use it gives an
+// error with no code, its own retries at no time apart: what is still there
+// after such a removal is removed again, up to five times over 1.5 s, as Node
+// 22's does by itself.
 function remove(at) {
   for (let tries = 1; ; tries++) {
     let failed = false;
     try {
       fs.rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    } catch {
+    } catch (err) {
       // Told by what is left.
-      failed = true;
+      failed = Boolean(err.code);
     }
     try {
       if (!lstat(at)) return true;
@@ -466,18 +462,20 @@ const live = new Set();
 const unfinished = new Set();
 let hooked = false;
 
-// begin(dir): a run that writes in `dir`. file(name) is where it writes an
-// output, scratch(name) where it keeps what is not one; the hidden folder
-// both are in is made by the first of them. removes(writes) names the
+// begin(dir, inputs): a run that writes in `dir`, with the files it reads,
+// for the look at links as it writes (linked()). file(name) is where it
+// writes an output, scratch(name) where it keeps what is not one; the hidden
+// folder both are in is made by the first of them. removes(writes) names the
 // earlier run's files in `dir` that a run writing `writes` does not make
 // again, for its reports to say, and those are the ones it removes: commit()
 // puts the outputs in place and removes them, abort() leaves no trace. A run
 // killed in that folder's commit since this run's claim() is undone first,
 // and one in the middle of its commit waited for, so removes() never reads a
 // folder left half moved.
-function begin(dir) {
+function begin(dir, inputs = []) {
   const state = {
     dir,
+    inputs: inputs.filter(Boolean),
     target: path.resolve(dir),
     work: null,
     made: [],
@@ -511,7 +509,7 @@ function begin(dir) {
 // shut out the others the ACL lets in).
 function open(state) {
   if (state.work) return state.work;
-  const link = throughLink(state.dir);
+  const link = linked(state.dir, state.inputs);
   if (link) throw told(new Error(`Cannot write to ${state.dir}: ${link}`));
   const home = fs.existsSync(state.target) ? state.target : path.dirname(state.target);
   for (let at = home; !fs.existsSync(at) && path.dirname(at) !== at; at = path.dirname(at)) state.made.push(at);
@@ -748,7 +746,7 @@ async function place(state) {
       }
     }
     // A link made there while the run worked.
-    const link = throughLink(state.dir);
+    const link = linked(state.dir, state.inputs);
     if (link) throw failed(link);
     let held = false;
     try {

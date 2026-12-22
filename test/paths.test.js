@@ -360,7 +360,7 @@ test("a link to a name its disk does not take is told as that for a track, itsel
     assert.equal(r.status, 1);
     assert.equal(r.stderr, `musicfit: Cannot read ${track}: it goes through a link to a name too long for its disk, and job.json was removed\n`);
   }
-  for (const [out, why] of [["link", "it is a link, and musicfit writes to no folder through one: give the folder itself as --out"], ["link/fit", `link is a link to ${name}, which is not there`]]) {
+  for (const [out, why] of [["link", "it is a link, and musicfit writes to no folder that is one: give the folder it leads to as --out"], ["link/fit", `link is a link to ${name}, which is not there`]]) {
     const r = once({ track: file, analyze: true, out }, { cwd });
     assert.equal(r.status, 1);
     assert.equal(r.stderr, `musicfit: Cannot write to ${out}: ${why}, and job.json was removed\n`);

@@ -912,7 +912,17 @@ test("a lock that names no process and was made a while ago is taken over at onc
   assert.deepEqual(fs.readdirSync(folder).sort(), ["FIT.md", "cues.json", "fitted.wav", "seams.png"]);
 });
 
-const LINK = "it is a link, and musicfit writes to no folder through one: give the folder itself as --out";
+test("a cues.json that nests its lists thousands deep is no file of musicfit's, though it says so, and stops the run in musicfit's own words", async () => {
+  const root = path.join(dir, "deep-cues");
+  fs.mkdirSync(root, { recursive: true });
+  const nest = "[".repeat(100_000) + "]".repeat(100_000);
+  const text = `{"musicfit":"0.3.2","files":["FIT.md","cues.json"],"sha256":{"cues.json":"${"0".repeat(64)}"},"x":${nest}}`;
+  fs.writeFileSync(path.join(root, "cues.json"), text);
+  await assert.rejects(out.claim(root, ["FIT.md", "cues.json"]), (err) => /cues\.json is a file no musicfit cues\.json there lists/.test(err.message) && !/call stack/.test(err.message));
+  assert.equal(fs.readFileSync(path.join(root, "cues.json"), "utf8"), text);
+});
+
+const LINK = "it is a link, and musicfit writes to no folder that is one: give the folder it leads to as --out";
 
 test("an out folder below a link to a folder that is not there is refused before any work", posix, () => {
   const { file } = fixture("house");
@@ -939,8 +949,8 @@ test("a link never leads a run's files, or its removal of the earlier ones, else
   fs.symlinkSync(path.join(elsewhere, "fit"), path.join(project, "fit"));
   fs.symlinkSync("../elsewhere", path.join(project, "out"));
   fs.symlinkSync("real", path.join(project, "inside"));
-  const from = (cwd, at) => spawnSync(process.execPath, [CLI, file, "--length", "12", "--hit", "8", "--out", at], { cwd, encoding: "utf8" });
-  const out = "a link that leads out of the folder musicfit runs in: give the folder itself as --out";
+  const from = (cwd, at, track = file) => spawnSync(process.execPath, [CLI, track, "--length", "12", "--hit", "8", "--out", at], { cwd, encoding: "utf8" });
+  const out = "a link that leads out of the folder musicfit runs in: give the folder by its real path as --out";
   for (const [cwd, at, why] of [
     [project, "fit", LINK],
     [project, "fit/", LINK],
@@ -956,6 +966,15 @@ test("a link never leads a run's files, or its removal of the earlier ones, else
     assert.deepEqual(snapshot(elsewhere), before, at);
   }
   assert.deepEqual(fs.readdirSync(project).sort(), ["fit", "inside", "out", "real"]);
+  // Started elsewhere, as an MCP server starts a run: the folder of a file it
+  // is given counts as the one it is started in does.
+  const track = path.join(project, "track.wav");
+  fs.copyFileSync(file, track);
+  for (const [cwd, at, given] of [[root, "project/out/fit", "project/track.wav"], [dir, path.join(project, "out", "new"), track]]) {
+    const run = from(cwd, at, given);
+    assert.equal(run.stderr, `musicfit: Cannot write to ${at}: ${path.dirname(at)}, on its way, is ${out.replace("musicfit runs in", `${given} is in`)}\n`);
+    assert.deepEqual(snapshot(elsewhere), before, at);
+  }
   // The start folder named through a link of the user's: the link in it
   // still leads out of it.
   fs.symlinkSync("project", path.join(root, "alias"));
@@ -971,6 +990,22 @@ test("a link never leads a run's files, or its removal of the earlier ones, else
     assert.equal(run.status, 0, `${at}: ${run.stderr}`);
     assert.deepEqual(Object.keys(snapshot(made)).sort(), ["FIT.md", "cues.json", "fitted.wav", "seams.png"]);
   }
+});
+
+test("where a path leads is asked of the system alone: Node.js's own fs.realpathSync goes back over a link at a .. in another link's text, and can go on without end", () => {
+  const scripts = path.join(__dirname, "..", "skills", "musicfit", "scripts");
+  const files = fs.readdirSync(scripts, { recursive: true }).filter((name) => name.endsWith(".js"));
+  assert.ok(files.length > 10, String(files.length));
+  for (const name of files) assert.doesNotMatch(fs.readFileSync(path.join(scripts, name), "utf8"), /\bfs\.realpath(?:Sync)?\(/, name);
+});
+
+test("an --out that goes up again after a link is the folder its text names, and what is there is looked at before any work", posix, async () => {
+  const root = path.join(dir, "up-again");
+  fs.mkdirSync(path.join(root, "away", "deep"), { recursive: true });
+  fs.mkdirSync(path.join(root, "x"));
+  fs.symlinkSync(path.join("away", "deep"), path.join(root, "media"));
+  fs.writeFileSync(path.join(root, "x", "fitted.wav"), "mine");
+  await assert.rejects(out.claim(`${root}/media/../x`, ["fitted.wav"]), { message: `${path.join(root, "x", "fitted.wav")} is a file no musicfit cues.json there lists, and this run would replace it: move it, or give another --out` });
 });
 
 test("a link put at the out folder's name while the run works is not gone through: a run that has written nothing says so before it does, and one that has puts no file in place", posix, async () => {
@@ -1021,7 +1056,7 @@ test("a link another user put on the way to the out folder is not gone through, 
   const at = path.join(root, "way", "fit");
   const link = path.join(fs.realpathSync(dir), "shared-way", "way");
   await ownedBy((file) => (file === path.join(root, "way") ? ANOTHER : undefined), () => {
-    assert.throws(() => out.writable(at), { message: `Cannot write to ${at}: ${path.join(root, "way")}, on its way, is a link another user made: give the folder itself as --out` });
+    assert.throws(() => out.writable(at), { message: `Cannot write to ${at}: ${path.join(root, "way")}, on its way, is a link another user made: give the folder by its real path as --out` });
   });
   // Theirs in a folder of theirs, which the user named, and the system's.
   await ownedBy((file) => ([path.join(root, "way"), link, root, path.dirname(link)].includes(file) ? ANOTHER : undefined), () => out.writable(at));
@@ -1378,7 +1413,7 @@ process.stdout.write("ready");
 while (!fs.existsSync(go));
 for (const name of names) try { fs.unlinkSync(path.join(folder, name)); } catch {}`;
 
-test("a hidden folder that a removal leaves without an error, as Node 24's does where another process empties it meanwhile, is removed again, and one that stays is told as there", async () => {
+test("a hidden folder that a removal leaves without an error, as Node 24's does where another process empties it meanwhile, or with one that has no code, as Node 24's for a folder in use, is removed again, and one that stays is told as there", async () => {
   const folder = goodFit("left-quietly");
   const before = snapshot(folder);
   const begun = () => {
@@ -1408,6 +1443,14 @@ test("a hidden folder that a removal leaves without an error, as Node 24's does 
     fs.rmSync = (at, ...rest) => (asked++ ? real(at, ...rest) : undefined);
     begun().abort();
     assert.equal(asked, 2);
+    assert.deepEqual(snapshot(folder), before);
+    asked = 0;
+    fs.rmSync = (at, ...rest) => {
+      if (asked++ < 2) throw Object.assign(new Error(", Unknown error: Device or resource busy"), { code: "" });
+      return real(at, ...rest);
+    };
+    begun().abort();
+    assert.equal(asked, 3);
     assert.deepEqual(snapshot(folder), before);
     fs.rmSync = () => {};
     const stays = begun();
