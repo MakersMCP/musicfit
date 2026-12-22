@@ -446,6 +446,24 @@ test("on PATH a run uses the ffmpeg the system starts, past a folder, a file it 
   assert.equal(run.stderr.split("\n").filter(Boolean).pop(), `musicfit: Cannot read ${garbled()}: it is not a kind of file ffmpeg reads, or it is cut short or damaged`);
 });
 
+test("a named pipe that may be run, in ffmpeg's place, holds no run, where an open of it waited for good: the one FFMPEG_PATH names is refused as a program the system could not start, and one on PATH is passed over for the ffmpeg after it", { skip: process.platform === "win32" ? "no named pipe there has a path like a file's" : false }, () => {
+  const root = path.join(dir, "piped");
+  const real = path.join(root, "real");
+  fs.mkdirSync(real, { recursive: true });
+  fs.symlinkSync(REAL, path.join(real, "ffmpeg"));
+  const pipe = path.join(root, "ffmpeg");
+  assert.equal(spawnSync("mkfifo", ["-m", "755", pipe]).status, 0);
+  const { FFMPEG_PATH, PATH, ...rest } = process.env;
+  for (const [env, said] of [
+    [{ PATH, FFMPEG_PATH: pipe }, `musicfit needs ffmpeg, and FFMPEG_PATH points to ${pipe}, which did not run as ffmpeg: the system could not start it: permission denied. ${POINT}`],
+    [{ PATH: [root, real].join(path.delimiter) }, `Cannot read ${garbled()}: it is not a kind of file ffmpeg reads, or it is cut short or damaged`],
+  ]) {
+    const run = spawnSync(process.execPath, [CLI, garbled(), "--length", "10", "--out", path.join(root, "out")], { encoding: "utf8", env: { ...rest, ...env }, timeout: 60000, killSignal: "SIGKILL" });
+    assert.equal(run.signal, null, "the run was held");
+    assert.equal(run.stderr.split("\n").filter(Boolean).pop(), `musicfit: ${said}`);
+  }
+});
+
 test("ffmpeg is looked for in PATH's whole folders only (lib/program.js): a program named ffmpeg put in the folder a run starts in never runs, where PATH's . or an empty entry would name it, a bare name in FFMPEG_PATH is looked up the same way, and a path in FFMPEG_PATH with a folder in it that is not whole is refused", { skip: process.platform === "win32" ? "the planted programs are shell scripts; test/program.test.js holds Windows's rules" : false }, () => {
   const { file } = fixture("house");
   const root = path.join(dir, "planted");

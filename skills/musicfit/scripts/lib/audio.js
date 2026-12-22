@@ -15,7 +15,7 @@ const { CHUNK, breathe } = require("./breathe");
 const { programPath, placesOf, isBare, wholePath } = require("./program");
 const { damaged, boxes, inColor, plain, failure, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 const { tell } = require("./media");
-const { keepGiven, changedGiven } = require("./given");
+const { ofFile, keepGiven, changedGiven } = require("./given");
 const { cut } = require("./params");
 const { SHORT } = require("./errors");
 
@@ -231,20 +231,20 @@ function firstLine(text) {
 }
 
 // The first line of a file that starts with #!, as the system reads it to
-// find the program that runs the file, or null.
+// find the program that runs the file, or null. A named pipe that may be run,
+// at ffmpeg's name on PATH or in FFMPEG_PATH, is not started, and read here it
+// held the run for good, where no stop is heard (ofFile() in given.js).
 function bangLine(file) {
-  let fd;
   try {
-    fd = fs.openSync(file, "r");
-    const bytes = Buffer.alloc(256);
-    const got = bytes.subarray(0, fs.readSync(fd, bytes, 0, bytes.length, 0));
-    if (got.indexOf("#!") !== 0) return null;
-    const end = got.indexOf(10);
-    return got.subarray(0, end < 0 ? got.length : end).toString("utf8");
+    return ofFile(file, (fd) => {
+      const bytes = Buffer.alloc(256);
+      const got = bytes.subarray(0, fs.readSync(fd, bytes, 0, bytes.length, 0));
+      if (got.indexOf("#!") !== 0) return null;
+      const end = got.indexOf(10);
+      return got.subarray(0, end < 0 ? got.length : end).toString("utf8");
+    });
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
