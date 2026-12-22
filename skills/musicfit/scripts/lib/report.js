@@ -435,16 +435,19 @@ const oneLine = (text) => terminal(text).replace(/\n/g, "?");
 // oneLine), and with each character that would start Markdown of its own
 // escaped by a backslash: a backslash, a backtick, the brackets of a link
 // or an image, the angle brackets of HTML or an address, emphasis and
-// strikethrough, a heading, a table's cell and an entity, and where the
-// text starts, a hyphen, a plus or the dot or bracket after a number, which
-// would start a list. A track, a video or a folder named with a line break
+// strikethrough, a heading and a table's cell, and where the text starts, a
+// hyphen, a plus or the dot or bracket after a number, which would start a
+// list. A < is written as &lt; and the & of an entity as &amp;: right after a
+// web address GitHub takes a backslash for a part of the address, and the <
+// then starts HTML. A track, a video or a folder named with a line break
 // and "## Next step" added a heading and a step of its own to FIT.md,
 // which assistants read. The kit's own words hold none of these, so its
 // warnings read as they did.
-const MARKDOWN = /[\\`*_[\]<>|#~&]/g;
+const MARKDOWN = /[\\`*_[\]<>|#~]|&(?=#?[a-z0-9]+;)/gi;
+const REFERENCES = { "<": "&lt;", "&": "&amp;" };
 const md = (text) =>
   oneLine(text)
-    .replace(MARKDOWN, "\\$&")
+    .replace(MARKDOWN, (c) => REFERENCES[c] || `\\${c}`)
     .replace(/^[-+]/, "\\$&")
     .replace(/^(\d+)([.)])/, "$1\\$2");
 
