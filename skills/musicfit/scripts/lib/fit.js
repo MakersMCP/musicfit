@@ -94,7 +94,7 @@ function files(track, options) {
   } catch (err) {
     if (err.code === "ENOENT") throw new Error("The folder musicfit was started in is not there any more: run it from one that is there");
     // The system names no folder past 4095 bytes, whole paths given or not.
-    if (["ERANGE", "ENAMETOOLONG"].includes(err.code)) throw new Error("The folder musicfit was started in has a path longer than the system takes: run it from a folder nearer the root");
+    if (["ENOBUFS", "ERANGE", "ENAMETOOLONG"].includes(err.code)) throw new Error("The folder musicfit was started in has a path longer than the system takes: run it from a folder nearer the root");
     throw err;
   }
   const inputs = [track, options.voice, options.video].filter((name) => name !== undefined && name !== null);

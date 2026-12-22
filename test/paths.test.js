@@ -365,16 +365,26 @@ test("a run started in a folder whose own path the system does not name, past 40
   // Made and entered one folder at a time, as no path names the last one, and
   // removed by rm, which walks down the same way.
   const here = process.cwd();
+  const into = (letters) => {
+    fs.mkdirSync("d".repeat(letters));
+    process.chdir("d".repeat(letters));
+  };
   try {
     process.chdir(root);
-    for (let at = 0; at < 20; at++) {
-      fs.mkdirSync("d".repeat(250));
-      process.chdir("d".repeat(250));
+    // The first of 4096 bytes, of which the system says ENOBUFS, and one
+    // past it.
+    for (let rest = 4096 - Buffer.byteLength(process.cwd()); rest; ) {
+      const letters = rest <= 251 ? rest - 1 : rest < 260 ? 200 : 250;
+      into(letters);
+      rest -= letters + 1;
     }
-    const r = spawnSync(process.execPath, [CLI, file, "--analyze", "--out", path.join(dir, "from-past")], { encoding: "utf8", env: NOWHERE });
-    assert.equal(r.stderr, "musicfit: The folder musicfit was started in has a path longer than the system takes: run it from a folder nearer the root\n");
-    assert.equal(r.status, 1);
-    assert.ok(!fs.existsSync(path.join(dir, "from-past")));
+    for (const size of [4096, 4096 + 251]) {
+      if (size > 4096) into(250);
+      const r = spawnSync(process.execPath, [CLI, file, "--analyze", "--out", path.join(dir, "from-past")], { encoding: "utf8", env: NOWHERE });
+      assert.equal(r.stderr, "musicfit: The folder musicfit was started in has a path longer than the system takes: run it from a folder nearer the root\n", `${size}`);
+      assert.equal(r.status, 1);
+      assert.ok(!fs.existsSync(path.join(dir, "from-past")));
+    }
   } finally {
     process.chdir(here);
     spawnSync("rm", ["-rf", root]);
