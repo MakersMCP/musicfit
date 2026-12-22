@@ -838,8 +838,8 @@ function putBack(target, work) {
       const s = lstat(there);
       if (s && s.isFile() && !lstat(path.join(hidden, name)) && typeof sha[name] === "string" && digest(there) === sha[name]) move(there, path.join(hidden, name));
     }
-    const old = path.join(hidden, ".old");
-    const names = isFolder(old) ? fs.readdirSync(into(old)) : [];
+    const old = isFolder(path.join(hidden, ".old")) ? into(path.join(hidden, ".old")) : null;
+    const names = old ? fs.readdirSync(old) : [];
     let all = true;
     for (const name of [...names.filter((n) => n !== "cues.json"), ...names.filter((n) => n === "cues.json")]) {
       if (NAMES.includes(name) && !lstat(path.join(home, name))) move(path.join(old, name), path.join(home, name));
@@ -964,14 +964,14 @@ function identity(at) {
 function swap(state) {
   const { hidden } = state;
   const work = wayIn(hidden);
-  const old = path.join(work, ".old");
   sure(hidden);
-  fs.mkdirSync(old);
+  fs.mkdirSync(path.join(work, ".old"));
   // Held before the earlier files are looked for, and in the order they are
   // looked at before a move: .old last, whose own path goes by the hidden
   // folder's name.
-  const held = [hold(state.target, state.dir), hidden, hold(old, `.old in ${HIDDEN}`)];
+  const held = [hold(state.target, state.dir), hidden, hold(path.join(work, ".old"), `.old in ${HIDDEN}`)];
   const target = wayIn(held[0]);
+  const old = wayIn(held[2]);
   const fresh = NAMES.filter((name) => fs.existsSync(path.join(work, name)));
   const before = earlier(state.target).filter((name) => fresh.includes(name) || !state.removing || state.removing.includes(name));
   const moved = [];
@@ -1037,7 +1037,7 @@ function swap(state) {
       // Only a folder that keeps earlier files stays: with none, the hidden
       // folder goes, and the new files moved back into it.
       if (earlierStuck.length) {
-        rest += ` The earlier ${and(earlierStuck)} could not be put back: ${it(earlierStuck)} in ${keep(state, earlierStuck, newStuck)}.`;
+        rest += ` The earlier ${and(earlierStuck)} could not be put back: ${it(earlierStuck)} in ${keep(state, held[2], earlierStuck, newStuck)}.`;
         letGo(hidden);
       } else clearAway(state);
       unmake(state.made);
@@ -1056,7 +1056,7 @@ function swap(state) {
 // back, under a name that is not hidden, with a note of what is in it and
 // where each file belongs. The note also tells sweep() to leave the folder
 // alone when it could not be renamed. Returns where the files are, in words
-// where something else has that folder's name.
+// where something else has that folder's name, or that of .old in it (`old`).
 const KEPT = "musicfit-kept.txt";
 
 // No file's path is longer, in bytes: Linux's bound of 4096 counts the NUL
@@ -1070,7 +1070,7 @@ const PATH_MOST = 4095;
 const NAME_MOST = 255;
 // The most a run makes below its out folder's own path, in bytes: its hidden
 // folder, of a pid of up to 7 digits, Linux's most, with the longest path it
-// holds (a round of a video's sound in .tmp, as fit.js aac() names it, the
+// holds (a round of a video's sound in .tmp, as fit.js names it, the
 // note of a kept folder, an earlier file in .old), the kept folder with its
 // note, and the lock. An out folder is held to PATH_MOST less this, so that
 // no path of the run's passes it. Windows has longer pids, and no such bound.
@@ -1120,7 +1120,7 @@ function pastDisk(target, room = 0) {
   return name === undefined ? null : `it holds a name of ${Buffer.byteLength(name)} bytes, ${cut(name)}, longer than its disk takes`;
 }
 
-function keep(state, earlierStuck, newStuck) {
+function keep(state, old, earlierStuck, newStuck) {
   const { work, hidden } = state;
   const way = wayIn(hidden);
   const away = `.old in the hidden folder this run made, which is no longer at ${shown(state, work)}`;
@@ -1131,6 +1131,7 @@ function keep(state, earlierStuck, newStuck) {
     // Kept along with them.
   }
   if (way === work && !still(hidden)) return away;
+  if (!still(old)) return `the folder .old this run made in ${shown(state, work)}, which is no longer there`;
   const note = path.join(way, KEPT);
   // The folder on one line, each character of its name that would act on a
   // terminal as ?, as a person may cat the note (see oneLine in report.js).
@@ -1313,4 +1314,4 @@ function sweep(folder) {
   }
 }
 
-module.exports = { OUTPUTS, NAMES, LOCK, PATH_MOST, NAME_MOST, ROOM, OUT_MOST, pastDisk, writable, claim, begin, stopAll, sweep, earlier, listed, sameFile, cuesAt, record, rename, NEW };
+module.exports = { OUTPUTS, NAMES, LOCK, PATH_MOST, NAME_MOST, ROOM, OUT_MOST, pastDisk, writable, claim, begin, stopAll, sweep, earlier, listed, sameFile, cuesAt, record, NEW };

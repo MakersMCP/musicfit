@@ -17,7 +17,7 @@ const { plan } = require("./plan");
 const { assemble, speech, BLIP, floorOf, duck, normalize, setOver, addDipped, cameOut, setWhere, scale, attackNear } = require("./render");
 const { cues: makeCues, analysisCues, fitMarkdown, analysisMarkdown, heldAtCeiling } = require("./report");
 const { seamsPng } = require("./draw");
-const { claim, begin, sameFile, cuesAt, record, rename, NEW, pastDisk, PATH_MOST, NAME_MOST, ROOM, OUT_MOST } = require("./out");
+const { claim, begin, sameFile, cuesAt, record, NEW, pastDisk, PATH_MOST, NAME_MOST, ROOM, OUT_MOST } = require("./out");
 const { blocks } = require("./breathe");
 const { cut } = require("./params");
 const version = require("./version");
@@ -311,9 +311,10 @@ function heldPlaces(name, held, count, lufs, duck, voiced) {
 // by as much and encoded again, four times at most. An encoding that comes
 // out more than half a LU quieter than the first lost loudness to that
 // limiting, so the ceiling is lowered no further. Of the encodings that
-// kept their loudness, the one with the lowest true peak is kept, as
-// `file()`, which gives the path of each, by what comes after its name, and
-// looks at the hidden folder as it does (out.js). Returns its measurement.
+// kept their loudness, the one with the lowest true peak is kept. `file` gives
+// the path of each by its round, and looks at the hidden folder as it does
+// (out.js). The one kept stays under its name, as a rename would write over
+// what has the new one. Returns its path, `at`, and its measurement, `m`.
 //
 // Without the limiter (keep) the whole is turned down instead, which costs
 // loudness: by what the first encoding was over, then by a little more each
@@ -330,7 +331,7 @@ async function aac(sound, file, lufs, { limit = true } = {}) {
   for (let round = 0; round < 4; round++) {
     if (round && limit) await normalize(sound, { lufs, peak: ceiling });
     else if (round) await scale(sound, 10 ** (-(round === 1 ? first.truePeak + 1 + 0.1 : NUDGE) / 20));
-    const at = file(`.${round}.m4a`);
+    const at = file(round);
     await encodeAac(sound, at);
     const m = await measureFile(at);
     first = first || m;
@@ -339,8 +340,7 @@ async function aac(sound, file, lufs, { limit = true } = {}) {
     if (!kept || !(m.truePeak > -1)) break;
     ceiling -= m.truePeak + 1 + 0.1;
   }
-  rename(best.at, file());
-  return best.m;
+  return best;
 }
 
 // Sets a sound to `lufs` with one gain, or as near as keeps its true peak
@@ -500,10 +500,9 @@ async function make(track, options, run, video, writes) {
     if (limited) await normalize(under, { lufs: options.lufs });
     else await setLevel(under, options.lufs);
     if (places) await cameOut(places, under, music);
-    const m4a = (end = "") => run.scratch(`sound.m4a${end}`);
-    const level = await aac(under, m4a, options.lufs, { limit: limited });
+    const { at: m4a, m: level } = await aac(under, (round) => run.scratch(`sound.m4a.${round}.m4a`), options.lufs, { limit: limited });
     under = null;
-    await mux(options.video, m4a(), run.file("video.mp4"), { picture: picture.picture, comment: mark(version), start: picture.start });
+    await mux(options.video, m4a, run.file("video.mp4"), { picture: picture.picture, comment: mark(version), start: picture.start });
     laid = { ...picture, sound: video.sound, same: video.same, duck: depth, over: places ? KEEP_OVER : null, spans: video.spans, places, loudness: level };
     // The places keep could not set KEEP_OVER dB over the music, said as
     // they came out.

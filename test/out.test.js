@@ -372,7 +372,7 @@ test("a file another run adds while this one writes its reports stays when this 
   assert.equal(JSON.parse(fs.readFileSync(path.join(folder, "cues.json"), "utf8")).run, "B");
 });
 
-test("the AAC encoding a virus scanner holds for a moment on Windows is moved all the same, as the run's other files are", async () => {
+test("a finished file a virus scanner holds for a moment on Windows is moved all the same, and the AAC encoding stays where ffmpeg wrote it", async () => {
   // Refused twice, as Windows does while another program reads a file just
   // written; the platform is said to be Windows only while the move is tried.
   const film = path.join(dir, "aac-held.mp4");
@@ -383,7 +383,8 @@ test("the AAC encoding a virus scanner holds for a moment on Windows is moved al
   let refused = 0;
   try {
     fs.renameSync = (from, to) => {
-      if (/sound\.m4a\.\d\.m4a$/.test(from)) {
+      assert.doesNotMatch(from, /sound\.m4a/);
+      if (/video\.mp4$/.test(from)) {
         if (refused < 2) {
           refused++;
           Object.defineProperty(process, "platform", { ...platform, value: "win32" });
@@ -1342,7 +1343,7 @@ test("a fit whose commit fails says where the earlier files went, in a folder th
     try {
       fs.renameSync = (from, to) => {
         const busy = Object.assign(new Error(`EBUSY: resource busy or locked, rename '${from}' -> '${to}'`), { code: "EBUSY", syscall: "rename" });
-        if (byName(to) === path.join(folder, "fitted.wav") && path.basename(path.dirname(from)) === ".old") throw busy;
+        if (byName(to) === path.join(folder, "fitted.wav") && path.basename(path.dirname(byName(from))) === ".old") throw busy;
         if (!renamed && path.basename(to).startsWith("musicfit-kept-")) throw busy;
         if (byName(from).startsWith(folder + path.sep) && ++count === 4) throw failure(from, to);
         return real(from, to);
@@ -1376,7 +1377,7 @@ test("a commit that fails with only a new file stuck in the out folder leaves no
     // had the name of, can be neither moved back nor removed.
     fs.renameSync = (from, to) => {
       if (byName(from) === path.join(folder, "video.mp4")) throw busy();
-      if (byName(to) === path.join(folder, "cues.json") && !from.includes(`${path.sep}.old${path.sep}`)) throw Object.assign(new Error("not now"), { code: "EIO" });
+      if (byName(to) === path.join(folder, "cues.json") && !byName(from).includes(`${path.sep}.old${path.sep}`)) throw Object.assign(new Error("not now"), { code: "EIO" });
       return real.renameSync(from, to);
     };
     fs.unlinkSync = (at) => {
@@ -2159,11 +2160,12 @@ async function sharedFolder(name) {
 }
 
 // Does `work` with something else at the name of a run's hidden folder, `part`
-// or the one the run makes, or at that of the folder `of` it is in, from the
-// `n`-th call of node:fs on that `counts` tells, right before it, or right
-// `after` it: the folder goes to `aside`, and `put` makes what takes its name.
-// Returns the name, or null where the folder was gone by then.
-async function takenAt(n, { part = null, of = null, aside, put, counts, after = false }, work) {
+// or the one the run makes as `made` tells, which can be .old in it, or at that
+// of the folder `of` it is in, from the `n`-th call of node:fs on that `counts`
+// tells, right before it, or right `after` it: the folder goes to `aside`, and
+// `put` makes what takes its name. Returns the name, or null where the folder
+// was gone by then.
+async function takenAt(n, { part = null, made = PART, of = null, aside, put, counts, after = false }, work) {
   const names = Object.keys(fs).filter((name) => name.endsWith("Sync"));
   const real = Object.fromEntries(names.map((name) => [name, fs[name]]));
   let seen = 0;
@@ -2184,7 +2186,7 @@ async function takenAt(n, { part = null, of = null, aside, put, counts, after = 
         return real[name](...args);
       } finally {
         if (now && after) change();
-        if (!part && name === "mkdirSync" && PART.test(String(args[0]))) part = String(args[0]);
+        if (!part && name === "mkdirSync" && made.test(String(args[0]))) part = byName(args[0]);
       }
     };
   }
@@ -2196,6 +2198,7 @@ async function takenAt(n, { part = null, of = null, aside, put, counts, after = 
   return took;
 }
 const PART = /[\\/]\.musicfit-part-\d+-[0-9a-f]{8}$/;
+const OLD = /[\\/]\.old$/;
 
 // The ways something else takes the name: right before each step and each look
 // at the name where the run goes by the folders it holds, on Linux, and right
@@ -2203,7 +2206,7 @@ const PART = /[\\/]\.musicfit-part-\d+-[0-9a-f]{8}$/;
 // without /proc, so that the look before the next one meets it.
 const isStep = (name) => /^(mkdir|open|readdir|rename|rm|rmdir|unlink|writeFile)Sync$/.test(name);
 const TAKES = [
-  { by: "folder", counts: (name, [at], part) => isStep(name) || (name === "lstatSync" && String(at) === part), skip: process.platform !== "linux" },
+  { by: "folder", counts: (name, [at], part) => isStep(name) || (name === "lstatSync" && byName(at) === part), skip: process.platform !== "linux" },
   { by: "name", counts: isStep, after: true },
 ];
 async function going(by, work) {
@@ -2221,10 +2224,11 @@ async function going(by, work) {
   }
 }
 const whose = (at) => (fs.existsSync(at) ? (/\b(earlier|new)\b/.exec(fs.readFileSync(at, "utf8")) || ["the user's"])[0] : "none");
-// What takes a name: of the hidden folder, or of the out folder it is in.
-const KINDS = [["link", "the hidden folder"], ["folder", "the hidden folder"], ["folder", "the out folder"]];
+// What takes a name: of the hidden folder, of the out folder it is in, or of the
+// folder in it for the earlier files, where others may write in it too.
+const KINDS = [["link", "the hidden folder"], ["folder", "the hidden folder"], ["folder", "the out folder"], ["link", ".old in the hidden folder"]];
 
-test("a link to a folder of the user's, or that folder itself, that takes the name of a run's hidden folder, or of its out folder, at any step keeps every file: the run ends well, or it fails, cannot move a file in or is stopped with every earlier file in its place or named, and says what is no longer its folder", { ...posix, timeout: 300000 }, async () => {
+test("a link to a folder of the user's, or that folder itself, that takes the name of a run's hidden folder, of its out folder, or of .old in the hidden one, at any step keeps every file: the run ends well, or it fails, cannot move a file in or is stopped with every earlier file in its place or named, and says what is no longer its folder", { ...posix, timeout: 300000 }, async () => {
   // A run by the steps of fit.js, with files of a few bytes.
   const runs = async (folder, way) => {
     const run = out.begin(folder);
@@ -2238,7 +2242,7 @@ test("a link to a folder of the user's, or that folder itself, that takes the na
       if (way === "cannot move") {
         const { renameSync } = fs;
         fs.renameSync = (from, to) => {
-          if (path.basename(from) === "seams.png" && path.basename(path.dirname(from)) !== ".old" && byName(to) === path.join(folder, "seams.png")) throw Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" });
+          if (path.basename(from) === "seams.png" && path.basename(path.dirname(byName(from))) !== ".old" && byName(to) === path.join(folder, "seams.png")) throw Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" });
           return renameSync(from, to);
         };
       }
@@ -2254,13 +2258,16 @@ test("a link to a folder of the user's, or that folder itself, that takes the na
     for (const way of ["ends well", "fails", "cannot move", "stops"]) {
       for (const [kind, what] of KINDS) {
         const whole = what === "the out folder";
+        const old = what.startsWith(".old");
+        // No .old is made before the files move.
+        if (old && !["ends well", "cannot move"].includes(way)) continue;
         for (let n = 1; ; n++) {
           const label = `${way}, a ${kind} at the name of ${what} by ${by} at call ${n}`;
           const { root, folder, photos } = await sharedFolder("taken-run");
           const before = snapshot(photos);
           const aside = path.join(root, "aside");
           let said;
-          const part = await going(by, () => takenAt(n, { of: whole ? folder : null, aside, counts, after, put: (at) => (kind === "link" ? fs.symlinkSync(photos, at) : fs.renameSync(photos, at)) }, async () => (said = await runs(folder, way))));
+          const part = await going(by, () => takenAt(n, { made: old ? OLD : PART, of: whole ? folder : null, aside, counts, after, put: (at) => (kind === "link" ? fs.symlinkSync(photos, at) : fs.renameSync(photos, at)) }, async () => (said = await runs(folder, way))));
           if (part) assert.deepEqual(snapshot(kind === "link" ? photos : part), before, `${label}: ${said}`);
           if (part && whole) {
             // The out folder has all its files, wherever it went, or as many as
@@ -2270,6 +2277,17 @@ test("a link to a folder of the user's, or that folder itself, that takes the na
             if (said === null) assert.deepEqual(now, WRITES.map(() => "new"), label);
             else if (by === "folder") assert.deepEqual(now, WRITES.map(() => "earlier"), `${label}: ${said}`);
             else for (const [i, name] of WRITES.entries()) assert.ok(now[i] === "earlier" || (hidden && whose(path.join(aside, hidden, ".old", name)) === "earlier"), `${label}: ${name}: ${said}`);
+          } else if (part && old) {
+            // Without the folder held, an earlier file set aside stays in it.
+            const now = WRITES.map((name) => whose(path.join(folder, name)));
+            const away = WRITES.filter((name, i) => now[i] !== "earlier");
+            if (said === null) assert.deepEqual(now, WRITES.map(() => "new"), label);
+            else {
+              assert.ok(by === "name" || !away.length, `${label}: ${away}: ${said}`);
+              for (const name of away) assert.equal(whose(path.join(aside, name)), "earlier", `${label}: ${name}: ${said}`);
+              if (away.length) assert.ok(said.includes(` could not be put back: ${away.length > 1 ? "they are" : "it is"} in the folder .old this run made in ${path.dirname(part)}, which is no longer there.`), `${label}: ${said}`);
+              else assert.ok(said.includes(`${folder} is as it was`), `${label}: ${said}`);
+            }
           } else if (part) {
             const now = WRITES.map((name) => whose(path.join(folder, name)));
             if (said === null) assert.deepEqual(now, WRITES.map(() => "new"), label);
@@ -2293,7 +2311,7 @@ test("a link to a folder of the user's, or that folder itself, that takes the na
   }
 });
 
-test("a folder of the user's that has a killed run's hidden folder's name stays, an earlier run's out folder too, and so does what takes the name of such a hidden folder, or of the out folder it is in, while a later run removes it or puts its files back", { ...posix, timeout: 300000 }, async () => {
+test("a folder of the user's that has a killed run's hidden folder's name stays, an earlier run's out folder too, and so does what takes the name of such a hidden folder, of the out folder it is in, or of .old in it, while a later run removes it or puts its files back", { ...posix, timeout: 300000 }, async () => {
   const dead = deadPid();
   const hidden = `.musicfit-part-${dead}-0badc0de`;
   // The user's folder and an earlier run's, long unchanged, under the name.
@@ -2319,6 +2337,7 @@ test("a folder of the user's that has a killed run's hidden folder's name stays,
     for (const way of ["removed", "put back"]) {
       for (const [kind, what] of KINDS) {
         const whole = what === "the out folder";
+        const old = what.startsWith(".old");
         for (let n = 1; ; n++) {
           const label = `${way}, a ${kind} at the name of ${what} by ${by} at call ${n}`;
           const { root, folder, photos } = await sharedFolder("taken-leftover");
@@ -2337,13 +2356,13 @@ test("a folder of the user's that has a killed run's hidden folder's name stays,
           age(part, 20);
           const aside = path.join(root, "aside");
           let said = null;
-          const took = await going(by, () => takenAt(n, { part, of: whole ? folder : null, aside, counts, after, put: (at) => (kind === "link" ? fs.symlinkSync(photos, at) : fs.renameSync(photos, at)) }, async () => (way === "removed" ? out.sweep(folder) : out.claim(folder, WRITES).catch((err) => (said = err.message)))));
+          const took = await going(by, () => takenAt(n, { part, of: whole ? folder : old ? path.join(part, ".old") : null, aside, counts, after, put: (at) => (kind === "link" ? fs.symlinkSync(photos, at) : fs.renameSync(photos, at)) }, async () => (way === "removed" ? out.sweep(folder) : out.claim(folder, WRITES).catch((err) => (said = err.message)))));
           if (took) {
             assert.deepEqual(snapshot(kind === "link" ? photos : took), before, `${label}: ${said}`);
             // The earlier files are in the out folder or the hidden one, or
             // wherever these went.
             const [home, gone] = whole ? [aside, path.join(aside, hidden)] : [folder, aside];
-            for (const name of ["cues.json", "fitted.wav", "seams.png", "FIT.md"]) assert.ok([home, path.join(gone, ".old")].some((at) => whose(path.join(at, name)) === "earlier"), `${label}: ${name}: ${said}`);
+            for (const name of ["cues.json", "fitted.wav", "seams.png", "FIT.md"]) assert.ok([home, path.join(gone, ".old"), gone].some((at) => whose(path.join(at, name)) === "earlier"), `${label}: ${name}: ${said}`);
           } else assert.deepEqual(snapshot(folder), earlier, `${label}: ${said}`);
           fs.rmSync(root, { recursive: true });
           if (!took) break;
@@ -2353,21 +2372,24 @@ test("a folder of the user's that has a killed run's hidden folder's name stays,
   }
 });
 
-test("a file of the user's behind the name of a run's hidden folder, or in it, by the time ffmpeg writes the run's own is not written over, and the run fails and says so", posix, async () => {
+test("a file of the user's behind the name of a run's hidden folder, or of .tmp in it, by the time ffmpeg writes there is not written over: the run fails and says so where that file has the name of the run's own, and a sound.m4a of theirs stays as well", posix, async () => {
   const film = path.join(dir, "taken-film.mp4");
   const made = spawnSync(process.env.FFMPEG_PATH || "ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-c:v", "mpeg4", film], { encoding: "utf8" });
   assert.equal(made.status, 0, made.stderr);
   const folder = goodFit("taken-by-ffmpeg");
   const before = snapshot(folder);
-  const photos = path.join(dir, "taken-by-ffmpeg-photos");
-  fs.mkdirSync(photos);
-  for (const name of ["fitted.wav", "video.mp4", "sound.m4a.0.m4a"]) fs.writeFileSync(path.join(photos, name), `the user's ${name}\n`);
-  const theirs = snapshot(photos);
-  for (const name of Object.keys(theirs)) {
-    const aside = path.join(dir, `taken-by-ffmpeg-${name}`);
+  // What ffmpeg writes as the name is taken, and what the user's folder has.
+  for (const [name, theirs] of [["fitted.wav", "fitted.wav"], ["video.mp4", "video.mp4"], ["sound.m4a.0.m4a", "sound.m4a.0.m4a"], ["sound.m4a.0.m4a", "sound.m4a"]]) {
+    const photos = path.join(dir, `taken-by-ffmpeg-${theirs}`);
+    const aside = `${photos}-aside`;
+    fs.mkdirSync(photos);
+    fs.writeFileSync(path.join(photos, theirs), `the user's ${theirs}\n`);
     const run = cli([fixture("house").file, "--length", "12", "--video", film, "--video-sound", "drop", "--out", folder], { FFMPEG_PATH: path.join(FIXTURES, "taken", "ffmpeg"), MUSICFIT_TEST_NAME: name, MUSICFIT_TEST_TO: photos, MUSICFIT_TEST_ASIDE: aside });
     assert.ok(fs.existsSync(aside), `${name}: nothing took the name: ${run.stderr}`);
-    assert.deepEqual(snapshot(photos), theirs, `${name}: ${run.stderr}`);
+    assert.equal(fs.readFileSync(path.join(photos, theirs), "utf8"), `the user's ${theirs}\n`, `${theirs}: ${run.stderr}`);
+    // The run's own went there as a new file, and was read from there.
+    if (theirs !== name) break;
+    assert.deepEqual(fs.readdirSync(photos), [theirs], `${name}: ${run.stderr}`);
     assert.equal(run.status, 1, `${name}: ${run.stderr}`);
     const part = fs.readdirSync(folder).find((e) => PART.test(path.sep + e));
     // .tmp alone was another's for the sound, and the hidden folder went.
