@@ -348,7 +348,7 @@ async function commitDone(dir, way) {
   for (;;) {
     const wrong = way.wrong();
     if (wrong) throw new Error(`Cannot write to ${dir}: ${wrong}`);
-    const left = undoKilled(target);
+    const left = undoKilled(target, way);
     if (left) throw new Error(`Cannot write to ${dir}: ${halfDoneBy(dir, left)}, or give another --out`);
     const s = lstat(at);
     if (!s || !s.isFile() || Date.now() - started > LOCK_WAIT) return;
@@ -805,22 +805,27 @@ function plainly(err) {
 }
 
 // The lock: a file made only if it is not there, naming the machine and the
-// process that holds it. When its line cannot be written, as when the disk
+// process that holds it. Returns what unlock() knows it by, or null where
+// another run holds one. When its line cannot be written, as when the disk
 // fills in between, it goes again, so the folder is as it was.
-function lock(at) {
+const holder = () => `${os.hostname()} ${process.pid}\n`;
+const numberOf = (s) => (s && s.ino ? `${s.dev}:${s.ino}` : null);
+function lock(at, way) {
   let fd;
   try {
     fd = fs.openSync(at, "wx");
   } catch (err) {
-    if (err.code === "EEXIST") return false;
+    if (err.code === "EEXIST") return null;
     throw err;
   }
+  const made = { at, id: null };
   let open = true;
   try {
-    fs.writeSync(fd, `${os.hostname()} ${process.pid}\n`);
+    made.id = numberOf(fs.fstatSync(fd, { bigint: true }));
+    fs.writeSync(fd, holder());
     open = false;
     fs.closeSync(fd);
-    return true;
+    return made;
   } catch (err) {
     if (open) {
       try {
@@ -829,8 +834,27 @@ function lock(at) {
         // Closed already.
       }
     }
-    fs.rmSync(at, { force: true });
+    unlock(made, way);
     throw err;
+  }
+}
+
+// Takes away the lock this run made, told by its line, which names this
+// process, and by its number on its disk, whatever folder has the out folder's
+// name by then: made where another one had come there a moment before, it is no
+// less the run's own, and was left in a folder of the user's. What else has the
+// lock's name stays: another run's lock has a line of its own, also where it got
+// the number of this one. A disk can give a file another number at a later look,
+// as a FAT one does, so in the folder the run began with (`way`, see wayTo())
+// the line alone tells it.
+function unlock({ at, id }, way) {
+  try {
+    const text = readSmall(at, 4096);
+    if (text === null || !holder().startsWith(text)) return;
+    const same = id !== null && numberOf(fs.lstatSync(at, { bigint: true, throwIfNoEntry: false })) === id;
+    if (same || !way.wrong()) fs.unlinkSync(at);
+  } catch {
+    // Gone already.
   }
 }
 
@@ -850,9 +874,9 @@ function staleLock(at) {
 
 // Undoes what a run killed while it put its files in `target` left there.
 // Returns the hidden folder of one it leaves (see takeOver()), else null.
-function undoKilled(target) {
+function undoKilled(target, way) {
   const stale = staleLock(path.join(target, LOCK));
-  return stale === null ? null : takeOver(target, stale);
+  return stale === null ? null : takeOver(target, stale, way);
 }
 
 // A lock a killed run left is taken away, only while it is still the one
@@ -866,26 +890,24 @@ function undoKilled(target) {
 // of another user is left with its lock, and returned: one made up by
 // another who may write there would put files of theirs in place, and take
 // this user's away. Else null is returned.
-function takeOver(target, stale) {
+function takeOver(target, stale, way) {
   const at = path.join(target, LOCK);
   if (staleLock(at) !== stale) return null;
   const work = halfDone(target, Number(stale.trim().split(" ")[1]));
   if (work && !mine(fs.lstatSync(work))) return work;
   fs.rmSync(at, { force: true });
   if (!work) return null;
+  let held = null;
   try {
-    if (!lock(at)) return null;
+    held = lock(at, way);
   } catch {
     return null;
   }
+  if (!held) return null;
   try {
     putBack(target, work);
   } finally {
-    try {
-      fs.unlinkSync(at);
-    } catch {
-      // Gone already.
-    }
+    unlock(held, way);
   }
   return null;
 }
@@ -1023,9 +1045,9 @@ async function place(state) {
     }
     // What came there in place of the folder made.
     sureOfWay(state);
-    let held = false;
+    let held = null;
     try {
-      held = lock(at);
+      held = lock(at, state.way);
     } catch (err) {
       if (err.code !== "ENOENT") throw failed(plainly(err));
       // The folder went again in the meantime: it is made again.
@@ -1036,18 +1058,13 @@ async function place(state) {
         allAsGiven();
         swap(state);
       } finally {
-        try {
-          // By its name, so only from the folder it was made in.
-          if (!state.way.wrong()) fs.unlinkSync(at);
-        } catch {
-          // Gone already.
-        }
+        unlock(held, state.way);
       }
       return;
     }
     const stale = staleLock(at);
     if (stale !== null) {
-      const left = takeOver(target, stale);
+      const left = takeOver(target, stale, state.way);
       if (left) throw failed(halfDoneBy(state.dir, left));
       continue;
     }

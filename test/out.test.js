@@ -1088,6 +1088,8 @@ const WAYS = {
   "the folder above its out folder": { of: "fits", says: (at, there) => `another folder came in ${there ? "its place" : `the place of ${path.join(at, "fits")}`} while the run worked` },
   "its out folder": { of: path.join("fits", "one"), says: (at, there, kind) => (kind === "link" ? LINK : "another folder came in its place while the run worked") },
 };
+// The line of a lock that a run going now holds.
+const HELD = `${require("node:os").hostname()} ${process.pid}\n`;
 // The steps at which one does: `turn` has the name stand for the other.
 const FIRST = "Cannot write to";
 const LAST = "Could not put the new files in";
@@ -1124,13 +1126,14 @@ const TURNED = {
     go: async (run, turn, { target }) => {
       await fitted(run, "new");
       fs.mkdirSync(target);
-      fs.writeFileSync(path.join(target, out.LOCK), `${require("node:os").hostname()} ${process.pid}\n`);
+      fs.writeFileSync(path.join(target, out.LOCK), HELD);
       const went = run.commit();
       turn();
       return went;
     },
   },
-  "once it has its turn there": { says: LAST, go: async (run, turn, { target }) => (await fitted(run, "new"), after("openSync", (at) => at === path.join(target, out.LOCK), turn), run.commit()) },
+  // Where another run has its turn in the one that comes.
+  "once it has its turn there": { says: LAST, held: true, go: async (run, turn, { target }) => (await fitted(run, "new"), after("openSync", (at) => at === path.join(target, out.LOCK), turn), run.commit()) },
   "right before it holds the folders it moves files between": { says: LAST, there: true, go: async (run, turn) => (await fitted(run, "new"), after("mkdirSync", (at) => OLD.test(at), turn), run.commit()) },
   "once its files are in": { says: null, go: async (run, turn) => (await fitted(run, "new"), after("rmdirSync", (at) => PART.test(at), turn), run.commit()) },
 };
@@ -1152,6 +1155,7 @@ test("where the name of the folder a run was started in, of its track's, of the 
           const at = path.join(root, String(++n), "project");
           const other = path.join(root, String(n), "other");
           for (const place of [at, other]) await placeAt(place, there);
+          if (step.held && there) fs.writeFileSync(path.join(other, "fits", "one", out.LOCK), HELD);
           // What killed runs left in the other one long ago.
           for (const home of there ? ["fits", path.join("fits", "one")] : ["fits"]) {
             const killed = path.join(other, home, `.musicfit-part-${dead}-aaaaaaaa`);
@@ -1201,6 +1205,34 @@ test("where the name of the folder a run was started in, of its track's, of the 
         }
       }
     }
+  }
+});
+
+test("a run takes away the lock it made and no other: one another run has put there since stays, as where this one stood still so long that its lock was taken for a killed run's; and on a disk that numbers a file anew at each look its own is told by its line", posix, async () => {
+  const folder = outDir("own-lock");
+  const at = path.join(folder, out.LOCK);
+  const theirs = `another-machine ${process.pid}\n`;
+  const { lstatSync } = fs;
+  const lstat = (name, options) => {
+    const s = lstatSync(name, options);
+    if (s && name === at) s.ino += typeof s.ino === "bigint" ? 1n : 1;
+    return s;
+  };
+  for (const [which, act, left] of [
+    ["its own", () => {}, null],
+    ["another's", () => (fs.rmSync(at), fs.writeFileSync(at, theirs)), theirs],
+    ["its own, numbered anew", () => (fs.lstatSync = lstat), null],
+  ]) {
+    const run = await fitted(out.begin(folder), which);
+    try {
+      after("closeSync", () => fs.existsSync(at), act);
+      await run.commit();
+    } finally {
+      fs.lstatSync = lstatSync;
+    }
+    assert.equal(fs.existsSync(at) ? fs.readFileSync(at, "utf8") : null, left, which);
+    assert.equal(fs.readFileSync(path.join(folder, "FIT.md"), "utf8"), `FIT.md, ${which}\n`);
+    fs.rmSync(at, { force: true });
   }
 });
 
