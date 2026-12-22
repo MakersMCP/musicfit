@@ -27,15 +27,16 @@ const HEAD = 128 * 1024;
 // first frame, as a tagger can leave them after the tags; and how far in,
 // after other bytes, the long run of frames may start that tells a stream
 // recorded from its middle or cut at a byte (see framesAt()), as ffmpeg's
-// demuxer looks as far for its first frame. An MPEG-TS, an MPEG-PS and an
-// MXF whose own start lies after other bytes is told as far in (LATER).
+// demuxer looks as far for its first frame. An MXF may have as many bytes
+// of another kind before its own start (LATER).
 const SCAN = 64 * 1024;
 // How many frames of one kind in a row tell such a stream.
 const RUN = 32;
 // How many ID3v2 tags in a row are passed.
 const TAGS_MOST = 1000;
 // How far into a file ffmpeg looks for what tells its kind: a list's mark
-// can come after as much text as that (LISTS).
+// can come after as much text as that (LISTS), and a stream's own start
+// after as many other bytes (LATER).
 const PROBED = 1024 * 1024;
 
 const ascii = (b, at, text) => b.length >= at + text.length && b.toString("latin1", at, at + text.length) === text;
@@ -183,14 +184,15 @@ function firstOf(b, frame, kind, rest, k, upTo) {
 }
 
 // MPEG-TS: five packets in a row, each starting with its sync byte and
-// saying that it holds something, in packets of 188 bytes, 192 (M2TS) or
-// 204, from the first packet on or, with `within`, from a place in the first
-// `within` bytes.
+// saying that it holds something or that it is a null packet, in packets of
+// 188 bytes, 192 (M2TS) or 204, from the first packet on or, with `within`,
+// from a place in the first `within` bytes.
 function transport(b, within) {
+  const starts = (at) => b[at] === 0x47 && ((b[at + 3] & 0x30) !== 0 || ((b[at + 1] & 0x1f) === 0x1f && b[at + 2] === 0xff));
   for (const size of [188, 192, 204]) {
     for (let at = 0; at < (within || size) && at + 4 * size + 3 < b.length; at++) {
       let n = 0;
-      while (n < 5 && b[at + n * size] === 0x47 && b[at + n * size + 3] & 0x30) n++;
+      while (n < 5 && starts(at + n * size)) n++;
       if (n === 5) return true;
     }
   }
@@ -205,16 +207,31 @@ function programUnit(b, at) {
   if ((b[at + 4] & 0xc0) === 0x40) return 14 + (b[at + 13] & 7);
   return (b[at + 4] & 0xf0) === 0x20 ? 12 : 0;
 }
-// Whether three of them follow one another from a place in the first SCAN
-// bytes, or fewer that end the file.
+// Whether three of them follow one another from a place in `b`, or fewer
+// that end the file; or a pack and a packet do in each of three sectors of a
+// Video CD, SECTOR bytes from one to the next, copied off the disc with each
+// sector's own bytes about them.
+const SECTOR = 2352;
 function program(b, rest) {
-  for (let at = 0; at < SCAN && at < b.length; at++) if (chained(b, at, programUnit, rest)) return true;
+  const inSector = (at) => {
+    const pack = b[at + 3] === 0xba ? programUnit(b, at) : 0;
+    return pack > 0 && programUnit(b, at + pack) > 0;
+  };
+  for (let at = 0; at < b.length; at++) if (programUnit(b, at) && (chained(b, at, programUnit, rest) || [0, 1, 2].every((n) => inSector(at + n * SECTOR)))) return true;
+  return false;
+}
+
+// A DV whose first frame is cut, by the header each of its sequences of
+// 12,000 bytes starts with, five of them in a row.
+function sequences(b) {
+  const header = (at) => b[at] === 0x1f && (b[at + 1] & 0x07) === 0x07 && b[at + 2] === 0 && (b[at + 3] & 0x7f) === 0x3f;
+  for (let at = 0; at <= 12000; at++) if ([0, 1, 2, 3, 4].every((n) => header(at + n * 12000))) return true;
   return false;
 }
 
 // Matroska and WebM: an EBML header whose document type, its element
-// 0x4282, is one of the two. Any other type is no file of theirs, and
-// ffmpeg prints it as it stands in the file.
+// 0x4282, is one of the two, or that gives none. Any other type is no file
+// of theirs, and ffmpeg prints it as it stands in the file.
 function matroska(b) {
   if (!bytes(b, 0, [0x1a, 0x45, 0xdf, 0xa3])) return false;
   // A size of 1 to 8 bytes, whose first bit set says how many.
@@ -236,7 +253,7 @@ function matroska(b) {
     if (id === 2 && b[at] === 0x42 && b[at + 1] === 0x82) return ["matroska", "webm"].includes(b.toString("latin1", held.end, held.end + held.n).replace(/\0+$/, ""));
     at = held.end + held.n;
   }
-  return false;
+  return true;
 }
 
 // An animated PNG: a PNG with an acTL chunk before its first IDAT.
@@ -248,6 +265,16 @@ function animated(b) {
     if (ascii(b, at + 4, "IDAT")) return false;
   }
   return false;
+}
+
+// A MOV that holds an MPEG-PS as its one track, as QuickTime wrapped an
+// MPEG-1 film, told as ffmpeg tells one, by its media handler: ffmpeg's MOV
+// demuxer takes pieces of that stream for pictures, and its MPEG-PS one
+// finds the stream in the file.
+const PACKED = Buffer.from("mhlrMPEG");
+function packed(b, rest, fd) {
+  const at = b.indexOf(PACKED);
+  return at >= 8 && ascii(b, at - 8, "hdlr") && boxesIn(fd).mp4;
 }
 
 const ASF = [0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, 0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c];
@@ -304,6 +331,9 @@ const MARKED = [
   { format: "webp_pipe", test: (b) => ascii(b, 0, "RIFF") && ascii(b, 8, "WEBP") },
   { format: "bmp_pipe", test: (b) => ascii(b, 0, "BM") && b.length >= 18 && b.readUInt32LE(6) === 0 && b.readUInt32LE(14) >= 12 && b.readUInt32LE(14) <= 255 },
   { format: "tiff_pipe", test: (b) => bytes(b, 0, [0x49, 0x49, 0x2a, 0x00]) || bytes(b, 0, [0x4d, 0x4d, 0x00, 0x2a]) },
+  // A Video CD's file, an MPEG-PS in the disc's sectors.
+  { format: "mpeg", test: (b) => ascii(b, 0, "RIFF") && ascii(b, 8, "CDXA") },
+  { format: "mpeg", test: packed },
   // A JPEG XL picture has boxes too, an ftyp among them.
   { format: "mov", test: (b, rest, fd) => !ascii(b, 4, "JXL ") && boxesIn(fd).mp4 },
 ];
@@ -326,29 +356,23 @@ const STREAMS = [
 ];
 const TABLE = [...MARKED, ...STREAMS];
 
-// The formats of the table whose own start may lie up to SCAN bytes in, in
+// The formats of the table whose own start may lie up to PROBED bytes in, in
 // a file told as none of it by its first bytes: a broadcast recorded from
 // its middle, or cut, with a part of a packet or a recorder's own head
-// first, and an MXF with the run-in the format allows. ffmpeg's demuxers
-// find that start themselves.
+// first, an MXF with the run-in the format allows, up to SCAN bytes, and a
+// DV that starts inside a frame. ffmpeg's demuxers find that start
+// themselves.
 const LATER = [
-  { format: "mpegts", test: (b) => transport(b, SCAN) },
+  { format: "mpegts", test: (b) => transport(b, b.length) },
   { format: "mpeg", test: program },
   { format: "mxf", test: (b) => b.subarray(0, SCAN + MXF.length).includes(MXF_KEY) },
+  { format: "dv", test: sequences },
 ];
 
 // The formats of sound and of video in the table, in words, as a refusal
 // and the README name them.
 const READS =
   "WAV, AIFF, CAF, AU, FLAC, MP3, AAC, Ogg, AC-3, DTS, TrueHD, WavPack, Monkey's Audio, True Audio, TAK, Musepack, DSF, DSDIFF, AMR, MP4, M4A, MOV, 3GP, Matroska, WebM, IVF, AVI, WMA, WMV, FLV, MPEG-TS, MPEG-PS, MXF and DV";
-
-// The formats ffmpeg 9 reads behind an ID3v2 tag as they are: ffmpeg 4.4
-// and 8 hand every demuxer the file past its tags, and 9 only a few, so any
-// other format behind a tag is read with -skip_initial_bytes and the tags'
-// length, on every ffmpeg alike. Not an MP4 or a MOV, which counts where its
-// samples lie from the file's first byte (see refusedByBoxes() in
-// unread.js).
-const BEHIND_TAG = new Set(["mp3", "aac", "flac", "ogg", "mpegts", "mpeg", "w64", "mov"]);
 
 // Lists of other files or streams, each by the mark ffmpeg knows it by in
 // the text before the file's first NUL byte, as far in as ffmpeg looks for
@@ -391,8 +415,13 @@ function behindPlainTag(fd, size) {
 }
 
 // What the file open as `fd`, `size` bytes long, is by its first bytes:
-// { format, skip }, `skip` the bytes every read passes before it; { list },
-// the kind of list it is, in words; or null for none of the table.
+// { format, skip }, `skip` the bytes every read passes before it, its ID3v2
+// tags among them: ffmpeg 4.4 and 8 hand each demuxer the file past them, and
+// 9 only a few, some of which then look for their start in the next 64 KiB
+// alone, where a tag with a cover is longer. An MP4 or a MOV is read from the
+// file's first byte, as it counts from there where its samples lie (see
+// refusedByBoxes() in unread.js). { list }, the kind of list it is, in words;
+// or null for none of the table.
 function telling(fd, size) {
   let tag = 0;
   for (let n = 0; n < TAGS_MOST && tag < size; n++) {
@@ -401,21 +430,22 @@ function telling(fd, size) {
     tag += length;
   }
   const head = readAt(fd, tag, HEAD);
-  const among = (rows) => {
+  const among = (rows, b = head) => {
     for (const { format, test } of rows) {
-      const found = test(head, size - tag, fd);
-      if (found) return { format, skip: found.lead ? tag + found.lead : BEHIND_TAG.has(format) ? 0 : tag };
+      const found = test(b, size - tag, fd);
+      if (found) return { format, skip: format === "mov" ? 0 : tag + (found.lead || 0) };
     }
     return null;
   };
   const marked = among(MARKED);
   if (marked) return marked;
-  const start = head.includes(0) || head.length < HEAD ? head : readAt(fd, tag, PROBED);
+  const further = () => (head.length < HEAD ? head : readAt(fd, tag, PROBED));
+  const start = head.includes(0) ? head : further();
   const nul = start.indexOf(0);
   const text = start.toString("latin1", 0, nul < 0 ? start.length : nul);
   const list = LISTS.find(([mark]) => mark.test(text));
   if (list) return { list: `${list[1]}, ${list[2] || "a list of other files for ffmpeg to open"}` };
-  return among([...STREAMS, ...LATER]) || behindPlainTag(fd, size);
+  return among(STREAMS) || behindPlainTag(fd, size) || among(LATER, further());
 }
 
 // What the file `at`, a whole path, is (see telling()): { format, skip }.
