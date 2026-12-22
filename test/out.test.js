@@ -105,7 +105,16 @@ function stopWhileWriting(args, signal, { twice = false } = {}) {
 
 // Whether a process of that number still runs, once it has had a moment
 // to go. One that has ended but was not waited for yet (a zombie, as in a
-// container whose first process waits for no one) does not run.
+// container whose first process waits for no one) does not run. Its state is
+// read from /proc on Linux, as a small container has no ps.
+function stateOf(pid) {
+  if (process.platform !== "linux") return spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+  try {
+    return fs.readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /s, "");
+  } catch {
+    return "";
+  }
+}
 async function alive(pid) {
   for (let i = 0; i < 50; i++) {
     try {
@@ -113,7 +122,7 @@ async function alive(pid) {
     } catch {
       return false;
     }
-    const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+    const state = stateOf(pid);
     if (!state || state.startsWith("Z")) return false;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
@@ -242,8 +251,9 @@ test("files made in the hidden folder get the access a default ACL gives the out
   fs.mkdirSync(base);
   const uid = process.getuid();
   const set = spawnSync("setfacl", ["-m", `d:u:${uid}:rwx,d:g::r-x,d:o::---`, base], { encoding: "utf8" });
-  if (set.error || set.status !== 0) return t.skip("setfacl is not there, or this disk has no ACLs");
-  const acl = (at) => spawnSync("getfacl", ["-cp", at], { encoding: "utf8" }).stdout;
+  const get = (at) => spawnSync("getfacl", ["-cp", at], { encoding: "utf8" });
+  if (set.status !== 0 || get(base).status !== 0) return t.skip("setfacl or getfacl is not there, or this disk has no ACLs");
+  const acl = (at) => get(at).stdout;
   const { file } = fixture("house");
   // Made by the run when it put its files in place.
   const made = path.join(base, "made");
