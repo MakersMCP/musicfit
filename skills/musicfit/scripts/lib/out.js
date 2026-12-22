@@ -328,12 +328,16 @@ const and = (names) => (names.length === 1 ? names[0] : `${names.slice(0, -1).jo
 // not there to say whose files the others are. A lock a killed run left is
 // undone first, and one that goes stale meanwhile too, so the folder is read
 // only when it holds one run's files. A folder or a pipe under the lock's
-// name is no lock a run made, and place() says so.
-async function commitDone(dir) {
+// name is no lock a run made, and place() says so. A link that came to the
+// folder's place, or to its way, since the run began is not gone through:
+// what a killed run left behind it is another folder's (linked()).
+async function commitDone(dir, files) {
   const target = path.resolve(dir);
   const at = path.join(target, LOCK);
   const started = Date.now();
   for (;;) {
+    const link = linked(dir, files);
+    if (link) throw new Error(`Cannot write to ${dir}: ${link}`);
     const left = undoKilled(target);
     if (left) throw new Error(`Cannot write to ${dir}: ${halfDoneBy(dir, left)}, or give another --out`);
     const s = lstat(at);
@@ -349,7 +353,7 @@ async function commitDone(dir) {
 async function claim(dir, writes, inputs = []) {
   writable(dir, inputs.filter(Boolean));
   if (!fs.existsSync(path.resolve(dir))) return;
-  await commitDone(dir);
+  await commitDone(dir, inputs.filter(Boolean));
   for (const name of writes) {
     const s = lstat(path.join(dir, name));
     if (s && s.isDirectory()) throw new Error(`${path.join(dir, name)} is a folder, and this run writes its ${name} there: move it, or give another --out`);
@@ -400,27 +404,29 @@ function rename(from, to) {
 
 // Removes a file or a folder with all it holds. Returns whether it is gone:
 // a file held open (on Windows), or a folder that may not be changed, keeps
-// it, and the run says so. Node 24's rmSync() gives up without an error, and
-// leaves the rest, once something in a folder is gone before it comes to it,
-// as when another run removes the same one, and for one in use it gives an
-// error with no code, its own retries at no time apart: what is still there
-// after such a removal is removed again, up to five times over 1.5 s, as Node
-// 22's does by itself.
+// it, and the run says so. What is still there after an error that may pass,
+// or after none, is removed again, up to five times over 1.5 s, as Node 22's
+// rmSync() does by itself. Node 24's gives up without an error, and leaves the
+// rest, once something in a folder is gone before it comes to it, as when
+// another run removes the same one; for one in use it gives an error with no
+// code, its own retries at no time apart; and it takes ENOTEMPTY as final,
+// which a disk mounted through FUSE, as Linux mounts an NTFS one, gives while
+// a program still holds a file that was removed from the folder.
+const AGAIN = new Set(["EBUSY", "EMFILE", "ENFILE", "ENOENT", "ENOTEMPTY", "EPERM"]);
 function remove(at) {
   for (let tries = 1; ; tries++) {
-    let failed = false;
+    let final = false;
     try {
-      fs.rmSync(at, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      fs.rmSync(at, { recursive: true, force: true });
     } catch (err) {
-      // Told by what is left.
-      failed = Boolean(err.code);
+      final = Boolean(err.code) && !AGAIN.has(err.code);
     }
     try {
       if (!lstat(at)) return true;
     } catch {
       return false;
     }
-    if (failed || tries > 5) return false;
+    if (final || tries > 5) return false;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * tries);
   }
 }
@@ -444,12 +450,29 @@ const sweeps = (state) => `a later run that ends well in ${state.dir} removes it
 // An error whose message is the one to give the user as it is.
 const told = (err) => Object.assign(err, { told: true });
 
-// Empty folders the run made, deepest first; one that holds anything stays,
-// and so do the folders above it.
+// A folder the run has made at `at`, with its number on its disk, null where
+// there is none.
+const folderId = (at) => {
+  try {
+    const s = fs.lstatSync(at, { bigint: true });
+    return `${s.dev}:${s.ino}`;
+  } catch {
+    return null;
+  }
+};
+const madeAt = (at) => ({ at, id: folderId(at) });
+
+// The empty folders the run made, deepest first; one that holds anything
+// stays, and so do the folders above it. So does one that is not the folder
+// the run made, as where a link came to its way since. One that is not there,
+// as a mkdir that failed partway did not get to it, is passed over.
 function unmake(folders) {
-  for (const folder of folders) {
+  for (const { at, id } of folders) {
+    const now = folderId(at);
+    if (now === null) continue;
+    if (now !== id) break;
     try {
-      fs.rmdirSync(folder);
+      fs.rmdirSync(at);
     } catch {
       break;
     }
@@ -484,7 +507,7 @@ function begin(dir, inputs = []) {
     file: (name) => path.join(open(state), name),
     scratch: (name) => path.join(open(state), ".tmp", name),
     removes: async (writes) => {
-      await commitDone(state.dir);
+      await commitDone(state.dir, state.inputs);
       return (state.removing = earlier(state.target).filter((name) => !writes.includes(name)));
     },
     commit: () => commit(state),
@@ -512,10 +535,15 @@ function open(state) {
   const link = linked(state.dir, state.inputs);
   if (link) throw told(new Error(`Cannot write to ${state.dir}: ${link}`));
   const home = fs.existsSync(state.target) ? state.target : path.dirname(state.target);
-  for (let at = home; !fs.existsSync(at) && path.dirname(at) !== at; at = path.dirname(at)) state.made.push(at);
+  const missing = [];
+  for (let at = home; !fs.existsSync(at) && path.dirname(at) !== at; at = path.dirname(at)) missing.push(at);
   const work = path.join(home, `.musicfit-part-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
   try {
-    fs.mkdirSync(home, { recursive: true });
+    try {
+      fs.mkdirSync(home, { recursive: true });
+    } finally {
+      state.made = missing.map(madeAt);
+    }
     fs.mkdirSync(work);
     state.work = work;
     fs.mkdirSync(path.join(work, ".tmp"));
@@ -740,7 +768,7 @@ async function place(state) {
     if (!fs.existsSync(target)) {
       try {
         fs.mkdirSync(target);
-        state.made.unshift(target);
+        state.made.unshift(madeAt(target));
       } catch (err) {
         if (err.code !== "EEXIST") throw failed(plainly(err));
       }

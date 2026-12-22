@@ -230,10 +230,11 @@ test("each part of a kind's mark counts: a file with all but one of them is not 
   assert.equal(told(packed(pack2)), "mpeg");
   assert.equal(told(box("free", latin("mhlrMPEG")), box("moov", Buffer.alloc(8)), box("mdat", pack2)), "mov");
   none("a text with a handler's words", latin("some notes on hdlr\0\0\0\0mhlrMPEG and the like\n"));
-  // An MP3 behind a tag whose size is a plain number, with the key of an MXF
-  // in its cover, as far in as one is looked for.
+  // An MP3 behind a tag whose size is a plain number, one with a byte past
+  // 127, so that ffmpeg takes it for no tag, with the key of an MXF in its
+  // cover, as far in as one is looked for.
   const mp3 = frames([0xff, 0xfb, 0x90, 0], 417);
-  const body = Buffer.concat([latin("APIC"), junk(1000), HEADS.mxf[0], junk(149_000)]);
+  const body = Buffer.concat([latin("APIC"), junk(1000), HEADS.mxf[0], junk(0x249f4 - 1004 - HEADS.mxf[0].length)]);
   assert.equal(told(latin("ID3\x04\0\0"), u32(body.length), body, mp3), "mp3");
 });
 

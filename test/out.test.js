@@ -1452,6 +1452,32 @@ test("a hidden folder that a removal leaves without an error, as Node 24's does 
     begun().abort();
     assert.equal(asked, 3);
     assert.deepEqual(snapshot(folder), before);
+    // One that may pass. A disk mounted through FUSE, as Linux mounts an NTFS
+    // one, gives ENOTEMPTY for a folder while a program still holds a file
+    // that was removed from it, as ffmpeg does for a moment after a stop.
+    for (const code of ["EBUSY", "EMFILE", "ENFILE", "ENOENT", "ENOTEMPTY", "EPERM"]) {
+      const at = [];
+      fs.rmSync = (...given) => {
+        at.push(Date.now());
+        if (at.length < 3) throw Object.assign(new Error(code), { code });
+        return real(...given);
+      };
+      assert.equal(begun().abort(), null, code);
+      assert.equal(at.length, 3, code);
+      assert.ok(at[1] - at[0] >= 95 && at[2] - at[1] >= 195, `${code}: tried after ${at.map((time) => time - at[0]).join(", ")} ms`);
+      assert.deepEqual(snapshot(folder), before);
+    }
+    // And one that does not, for which no time is spent.
+    asked = 0;
+    fs.rmSync = () => {
+      asked++;
+      throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    };
+    const refused = begun();
+    const [closed] = hidden();
+    assert.equal(refused.abort(), path.join(folder, closed));
+    assert.equal(asked, 1);
+    real(path.join(folder, closed), { recursive: true });
     fs.rmSync = () => {};
     const stays = begun();
     const [name] = hidden();
@@ -1987,6 +2013,72 @@ test("the earlier files a run says it removes are read once another run in that 
   done();
   assert.deepEqual(await removing, ["mix.wav"]);
   run.abort();
+});
+
+test("a killed run's folder behind a link put at the out folder's name while a run works, or while it waits for another run to move its files in, is not put right: nothing there changes, and the run says it is a link", posix, async () => {
+  const elsewhere = goodFit("late-link-elsewhere");
+  await cutShort(elsewhere);
+  const before = snapshot(elsewhere);
+  const folder = outDir("late-link");
+  const run = out.begin(folder);
+  for (const name of ["fitted.wav", "seams.png", "FIT.md"]) fs.writeFileSync(run.file(name), `new ${name}\n`);
+  fs.symlinkSync(elsewhere, folder);
+  await assert.rejects(run.removes(WRITES), { message: `Cannot write to ${folder}: ${LINK}` });
+  run.abort();
+  assert.deepEqual(snapshot(elsewhere), before);
+  const waits = goodFit("late-link-waits");
+  midCommit(waits);
+  const claimed = out.claim(waits, WRITES);
+  await moment(150);
+  fs.renameSync(waits, `${waits}-was`);
+  fs.symlinkSync(elsewhere, waits);
+  await assert.rejects(claimed, { message: `Cannot write to ${waits}: ${LINK}` });
+  assert.deepEqual(snapshot(elsewhere), before);
+});
+
+test("a run that does not end well removes the empty folders it made and none that has come in their place, as through a link put on the way while it worked", posix, async () => {
+  const root = path.join(dir, "made-by-the-run");
+  fs.mkdirSync(path.join(root, "elsewhere", "b"), { recursive: true });
+  // The folders above the out folder, made as the run first writes.
+  const run = out.begin(path.join(root, "a", "b", "fit"));
+  fs.writeFileSync(run.file("fitted.wav"), "new\n");
+  fs.renameSync(path.join(root, "a"), path.join(root, "a-was"));
+  fs.symlinkSync("elsewhere", path.join(root, "a"));
+  run.abort();
+  assert.deepEqual(fs.readdirSync(path.join(root, "elsewhere")), ["b"]);
+  // The out folder itself, made as the files go in, with another there by the
+  // time they cannot.
+  const folder = path.join(root, "own", "fit");
+  const late = out.begin(folder);
+  for (const name of WRITES) fs.writeFileSync(late.file(name), `new ${name}\n`);
+  const real = fs.openSync;
+  try {
+    fs.openSync = (at, ...rest) => {
+      if (at !== path.join(folder, out.LOCK)) return real(at, ...rest);
+      fs.renameSync(folder, `${folder}-was`);
+      fs.mkdirSync(folder);
+      throw Object.assign(new Error("EIO: i/o error, open"), { code: "EIO", syscall: "open" });
+    };
+    await assert.rejects(late.commit(), /^Error: Could not put the new files in /);
+  } finally {
+    fs.openSync = real;
+  }
+  assert.deepEqual(fs.readdirSync(path.join(root, "own")).sort(), ["fit", "fit-was"]);
+  // What a mkdir made before it failed partway, as on a disk that fills, goes.
+  const { mkdirSync } = fs;
+  const partway = out.begin(path.join(root, "c", "d", "e", "fit"));
+  try {
+    fs.mkdirSync = (at, ...rest) => {
+      if (at !== path.join(root, "c", "d", "e")) return mkdirSync(at, ...rest);
+      mkdirSync(path.join(root, "c", "d"), { recursive: true });
+      throw Object.assign(new Error("ENOSPC: no space left on device, mkdir"), { code: "ENOSPC" });
+    };
+    assert.throws(() => partway.file("fitted.wav"), /the disk is full/);
+  } finally {
+    fs.mkdirSync = mkdirSync;
+  }
+  partway.abort();
+  assert.ok(!fs.existsSync(path.join(root, "c")), "a folder the run made stays");
 });
 
 test("a stop while a run waits for another run in that folder is said, and the folder stays as it was", posix, async () => {
