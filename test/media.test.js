@@ -125,9 +125,9 @@ test("each format of the table is told by the file's own first bytes, also behin
   const file = at("told.mp3");
   for (const [format, heads] of Object.entries(HEADS)) {
     for (const [i, head] of heads.entries()) {
-      // MP3 and AC-3 frames after other bytes are read from their first, a
-      // few of them before more such bytes too.
-      const lead = ["mp3", "ac3", "eac3"].includes(format) && i >= 2 ? 100 : 0;
+      // MP3 and AC-3 frames after zero bytes or others are read from their
+      // first, a few of them before more such bytes too.
+      const lead = ["mp3", "ac3", "eac3"].includes(format) ? [0, 300, 100, 100][i] : 0;
       fs.writeFileSync(file, head);
       assert.deepEqual(tell("it", file), { format, skip: lead }, `${format} ${i}`);
       for (const behind of [tags.slice(0, 1), tags.slice(0, 2), tags]) {
@@ -328,7 +328,7 @@ test("a file of each kind whose encoder this ffmpeg has is read whole behind one
 // An ID3v2 tag gives its size in bytes of seven bits. Some writers give it as
 // a plain number: what ffmpeg then takes for the tag ends in it, or is no tag
 // at all, and what it reads next is the rest of the tag, its cover mostly.
-test("an MP3 or an AAC behind an ID3v2 tag whose size is written as a plain number is read whole from the tag's end on, sample for sample as without the tag, and nothing else is told behind one", async () => {
+test("an MP3 or an AAC behind an ID3v2 tag whose size is written as a plain number is read whole from the tag's end on, sample for sample as without the tag, as one after zero bytes is from its first frame on, and nothing else is told behind such a tag", async () => {
   const mp3 = frames([0xff, 0xfb, 0x90, 0], 417);
   const aac = frames([0xff, 0xf1, 0x50, 0x80, 0x10, 0x1f, 0xfc], 128);
   const tag = (length, size = u32(length)) => Buffer.concat([latin("ID3\x04\0\0"), size, latin("APIC"), junk(length - 4)]);
@@ -373,11 +373,19 @@ test("an MP3 or an AAC behind an ID3v2 tag whose size is written as a plain numb
     // Behind a small cover the frames lie near enough for the look further
     // in to find them too, and LAME's first one, which says how much of the
     // sound is its own delay, is of another kind than the next ones. 200 and
-    // 1000 have a byte past 127, as odd has; 300 and 3900 have none.
-    for (const length of [odd, even, 200, 300, 1000, 3900]) {
-      fs.writeFileSync(file, Buffer.concat([tag(length), fs.readFileSync(bare)]));
+    // 1000 have a byte past 127, as odd has; 300 and 3900 have none: read as
+    // the format has it, such a tag ends in the cover, or in the zero bytes
+    // taggers fill it up with. The first frame can come after zero bytes no
+    // tag counts too. ffmpeg looks for what it says only right where it starts.
+    const lengths = [odd, even, 200, 300, 1000, 3900];
+    const filled = (length) => Buffer.concat([tag(length).subarray(0, 74), Buffer.alloc(length - 64)]);
+    const zeros = Buffer.alloc(500);
+    for (const before of [...lengths.map((length) => tag(length)), ...lengths.map(filled), Buffer.concat([tag(300), zeros]), Buffer.concat([id3("x".repeat(300)), zeros]), zeros]) {
+      const said = `${name} after ${before.length} bytes that end in ${before.subarray(-4).toString("hex")}`;
+      fs.writeFileSync(file, Buffer.concat([before, fs.readFileSync(bare)]));
+      assert.deepEqual(tell("it", file), { format: name.slice(6), skip: before.length }, said);
       const behind = await decode(file);
-      assert.ok(Buffer.from(behind.buffer, behind.byteOffset, behind.byteLength).equals(Buffer.from(plain.buffer, plain.byteOffset, plain.byteLength)), `${name} behind ${length}: ${behind.length / 2} samples, ${plain.length / 2} without`);
+      assert.ok(Buffer.from(behind.buffer, behind.byteOffset, behind.byteLength).equals(Buffer.from(plain.buffer, plain.byteOffset, plain.byteLength)), `${said}: ${behind.length / 2} samples, ${plain.length / 2} without`);
     }
   }
 });

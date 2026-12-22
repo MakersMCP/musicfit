@@ -141,15 +141,16 @@ function runOf(b, at, frame, kind, rest) {
   }
 }
 
-// Where such frames start: at the first byte after the tags, or after zero
-// bytes up to SCAN, three frames in a row or fewer that end the file, which
-// ffmpeg's demuxers read as they are ({ lead: 0 }); or, where other bytes
-// come first, as in a stream recorded from its middle or cut at a byte,
-// where RUN frames of one kind follow one another from a place within SCAN,
-// or as many as end the file, with `lead` the bytes before the first frames
-// of that kind (see firstOf()), which every read passes; else null. `at` is
-// where the first frame lies. Three frames after other bytes tell nothing:
-// they turn up in other formats too.
+// Where such frames start (`at`): at the first byte after the tags, or after
+// zero bytes up to SCAN, three frames in a row or fewer that end the file
+// ({ lead: 0 }); or, where other bytes come first, as in a stream recorded
+// from its middle or cut at a byte, where RUN frames of one kind follow one
+// another from a place within SCAN, or as many as end the file, with `lead`
+// the bytes before the first frames of that kind (see firstOf()); else null.
+// Every read starts at the first frame: ffmpeg looks right where it starts
+// for what LAME says there of its own delay, and takes the sound without it
+// after zero bytes. Three frames after other bytes tell nothing: they turn up
+// in other formats too.
 function framesAt(b, frame, kind, rest) {
   const end = Math.min(SCAN, b.length - 4);
   let p = 0;
@@ -405,7 +406,8 @@ function readAt(fd, at, length) {
 // number, where the format has seven bits in each of its four bytes: read as
 // those, the tag ends too early, in its cover, or is no tag at all, to
 // ffmpeg too. Told only where the frames of an MP3 or an AAC start right
-// where that number ends the tag, all of which every read then passes.
+// where that number ends the tag, or after zero bytes from there on, all of
+// which every read then passes.
 function behindPlainTag(fd, size) {
   const head = readAt(fd, 0, 10);
   if (head.length < 10 || !ascii(head, 0, "ID3")) return null;
@@ -414,7 +416,7 @@ function behindPlainTag(fd, size) {
   const b = readAt(fd, tag, HEAD);
   for (const [format, frame, kind] of [["mp3", mpaFrame, mpaKind], ["aac", adtsFrame, adtsKind]]) {
     const found = framesAt(b, frame, kind, size - tag);
-    if (found && !found.lead) return { format, skip: tag };
+    if (found && !found.lead) return { format, skip: tag + found.at };
   }
   return null;
 }
@@ -438,7 +440,7 @@ function telling(fd, size) {
   const among = (rows, b = head) => {
     for (const { format, test } of rows) {
       const found = test(b, size - tag, fd);
-      if (found) return { format, skip: format === "mov" ? 0 : tag + (found.lead || 0) };
+      if (found) return { format, skip: format === "mov" ? 0 : tag + (found.at || 0) };
     }
     return null;
   };
