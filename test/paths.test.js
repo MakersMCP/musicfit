@@ -423,6 +423,13 @@ test("a --params-once file is left as it was, as the refusal says, where the fol
     const r = spawnSync(process.execPath, [...before, CLI, "--params-once", job], { encoding: "utf8", env: NOWHERE });
     assert.equal(r.stderr, `musicfit: ${words}, and ${cut(job)} was left as it was\n`);
     assert.equal(r.status, 1);
+    // The file by its name there: no link on its way can be told, for which
+    // lib/params.js asks for a whole path, and no run works there with one.
+    if (before.length) {
+      const near = spawnSync(process.execPath, [...before, CLI, "--params-once", "start.json"], { cwd: dir, encoding: "utf8", env: NOWHERE });
+      assert.equal(near.stderr, `musicfit: ${words}, and start.json was left as it was\n`);
+      assert.equal(near.status, 1);
+    }
     assert.equal(fs.readFileSync(job, "utf8"), text);
     fs.rmSync(job);
     const byFlags = spawnSync(process.execPath, [...before, CLI, ...flags], { encoding: "utf8", env: NOWHERE });

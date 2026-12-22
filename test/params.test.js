@@ -320,6 +320,40 @@ test("--params-once and --params read only a regular file of the user who runs t
   assert.ok(fs.existsSync(theirs));
 });
 
+test("a --params-once file whose path goes through a link that leads out of the folder the run starts in is refused with exit 2 before any work and left as it was, by its whole path and by a link that leads there too, as the README and SKILL.md say, where the run removed a file wherever a project's link led; --params reads it there, and --params-once takes it by its real path and below a link that stays in that folder", () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, "params-led-")));
+  const project = path.join(root, "project");
+  const elsewhere = path.join(root, "elsewhere");
+  for (const at of [path.join(project, "jobs"), elsewhere]) fs.mkdirSync(at, { recursive: true });
+  fs.symlinkSync("../elsewhere", path.join(project, "media"));
+  fs.symlinkSync("jobs", path.join(project, "own"));
+  fs.symlinkSync("project/media", path.join(root, "way"));
+  const text = JSON.stringify({ track: NO_TRACK, length: 10 });
+  const job = path.join(elsewhere, "job.json");
+  fs.writeFileSync(job, text);
+  for (const [value, by, is] of [
+    ["media/job.json", "media", "is"],
+    [path.join(project, "media", "job.json"), path.join(project, "media"), "is"],
+    ["../way/job.json", "../way", "leads through"],
+  ]) {
+    const r = kit(["--params-once", value], { cwd: project });
+    assert.equal(r.status, 2, `${value}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.stdout, "");
+    assert.equal(r.stderr, `musicfit: --params-once ${asNamed(value)} is not read, as the flag removes the file it takes: ${asNamed(by)}, on its way, ${is} a link that leads out of the folder musicfit runs in, and ${asNamed(value)} was left as it was: give the file by its real path, or keep it with --params\n`);
+    assert.equal(fs.readFileSync(job, "utf8"), text, value);
+    const kept = kit(["--params", value], { cwd: project });
+    assert.equal(kept.stderr, noTrack());
+    assert.equal(fs.readFileSync(job, "utf8"), text, value);
+  }
+  const mine = path.join(project, "jobs", "job.json");
+  fs.writeFileSync(mine, text);
+  for (const [value, file] of [["own/job.json", mine], [job, job]]) {
+    const r = kit(["--params-once", value], { cwd: project });
+    assert.equal(r.stderr, noTrack(removedAs(value)));
+    assert.ok(!fs.existsSync(file), value);
+  }
+});
+
 test("a --params-once file that cannot be removed refuses the run with exit 2 before any work, and one swapped for another while it is opened, or between the read and the removal, is not read or not removed: the file there is left as it was, and the refusal says so", (t) => {
   const swap = path.join(__dirname, "fixtures", "swap.js");
   for (const at of ["open", "close"]) {
@@ -438,7 +472,11 @@ test("a --params-once file whose parameters the kit takes is gone before the run
     for (const input of name === "fit" ? [file, video] : [file]) assert.ok(lines.some((l) => / (existsSync|statSync|lstatSync|accessSync) /.test(l) && l.includes(JSON.stringify(input))), `${name}: ${input}\n${lines.join("\n")}`);
     assert.ok(lines.some((l) => l.includes(JSON.stringify(params.out))), `${name}: ${params.out}\n${lines.join("\n")}`);
     assert.ok(lines.filter((l) => spawns.test(l)).length >= 2, lines.join("\n"));
-    assert.deepEqual(lines.filter((l) => !l.startsWith("gone ")), []);
+    // While it is there the run looks at the folders on its own way alone,
+    // for a link that leads out of the one the kit runs in (lib/links.js).
+    const its = [dir, fs.realpathSync(dir)].flatMap((at) => at.split(path.sep).map((_, i, names) => names.slice(0, i + 1).join(path.sep) || path.sep));
+    const onItsWay = (l) => /^there (statSync|lstatSync|realpathSync\.native) /.test(l) && its.includes(JSON.parse(l.slice(l.indexOf('"'))));
+    assert.deepEqual(lines.filter((l) => !l.startsWith("gone ") && !onItsWay(l)), []);
   }
 });
 
@@ -1778,6 +1816,7 @@ test("README and SKILL.md tell each refusal of the parameters as it is: what bec
     "and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, or on a disk without hard links (FAT, exFAT), where it cannot be linked back, beside it under the private name the refusal gives.",
     "A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, that no refusal named holds the parameters of a run killed in the instant of their removal, and is safe to remove; one that a refusal named can hold another file, put at that name in the instant of the removal, so look at it first;",
     "\"has another name too\" means the file has a second name, a hard link elsewhere or, on NTFS, the short DOS name Windows gives a long name: write the parameters to a new file, or keep this one with `--params`.",
+    "As it removes the file it takes, `--params-once` takes none through a link that leads out of the folder musicfit runs in: a file whose path goes through such a link, straight or by another link, through one another user of the computer made in a folder that is not theirs, or through one musicfit cannot follow to its end is refused with exit code 2 and left as it was. A link of your own counts there too, such as `~/data` on another disk. What helps is the file by its real path, for a link that cannot be followed a file that is not below it, or `--params`, which removes nothing and goes through such a link as the system does.",
     "A run that fails once the parameters are taken, as with a track that is not there, says the `--params-once` file was removed.",
     "but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then.",
   ]) assert.ok(readme.includes(words), words);
@@ -1787,6 +1826,7 @@ test("README and SKILL.md tell each refusal of the parameters as it is: what bec
     "musicfit reads the file and removes it once it takes the parameters, before any other work, so write a new one for each run; a file it refuses stays as it was, and the refusal says so.",
     '"is not JSON", "is not UTF-8 text", "holds a list", "is nested more than 8 levels deep", "holds more than 64 members" or "holds more than 65,536 values" means its text, to write again;',
     '"is a link", "belongs to another user", "has another name too", "changed while it was read" or "could not be removed" means the file itself',
+    '"is not read, as the flag removes the file it takes" means the file\'s path goes through a link that leads out of the folder musicfit runs in, that another user made or that musicfit cannot follow to its end: write the parameters to a new file in the folder you run it from, or give the file you wrote by its real path, and leave the link where it is.',
     'Where a refusal of a `--params-once` run says the file "was left as it was" or "was removed", at its end or within it, that is what became of it; one that says neither, as "no such file" or "was taken away while it was read", found no file there to leave, and one that says what was at its name "was left under the name" of a hidden file beside it gives where that is: tell the user.',
     "A file named `.<name>.params-` and 32 hex digits beside a parameters file (`<name>` its name, or the start of a long one) that no refusal named holds the parameters of a run killed in the instant of their removal: it is safe to remove. One that a refusal named can hold a file of the user's, put at that name in the instant of the removal: never remove it, and tell the user where it is.",
     '"has another name too" means the parameters file has a second name, a hard link elsewhere or, on NTFS, its short DOS name: write the parameters to a new file.',
@@ -1804,7 +1844,7 @@ test("README and SKILL.md tell each refusal of the parameters as it is: what bec
     .replace(/\$\{away\}/g, "the name");
   const bullet = skill.slice(skill.indexOf("A refusal that names `--params-once` or `--params`"), skill.indexOf("is the user's: never remove it."));
   const quotes = [...bullet.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(quotes.length >= 17, quotes.join(", "));
+  assert.ok(quotes.length >= 18, quotes.join(", "));
   for (const words of quotes) assert.ok(code.includes(words), words);
 });
 

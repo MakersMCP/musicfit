@@ -3,7 +3,7 @@
 
 const os = require("node:os");
 const path = require("node:path");
-const { fit, files, fromStart, outDir, ADDRESS } = require("./lib/fit");
+const { fit, files, startFolder, fromStart, outDir, ADDRESS } = require("./lib/fit");
 const { underVideo, oneLine, toJson } = require("./lib/report");
 const { probe, fpsText } = require("./lib/video");
 const { quoted, stopChildren } = require("./lib/audio");
@@ -538,6 +538,21 @@ function stopOnSignals(json) {
 // oneLine in report.js), as every line musicfit prints goes.
 const stated = (message) => `musicfit: ${oneLine(message)}\n`;
 
+// The refusal of a --params-once file named from the folder the run was started
+// in, where the system does not give that folder's path, or null. No link on
+// the file's way can be told there, so lib/params.js refuses it and asks for
+// its whole path, which helps nobody: no run works in such a folder, whatever
+// file it takes. That is said here, as it is of a file that was read.
+function fromNowhere(file) {
+  if (path.isAbsolute(file)) return null;
+  try {
+    startFolder();
+    return null;
+  } catch (err) {
+    return Object.assign(new Error(`${err.message}, and ${cut(file)} was left as it was`), { exitCode: 1 });
+  }
+}
+
 async function main() {
   // First, before any write: when a write to stdout or stderr fails, as
   // when whatever reads it went away (EPIPE: a pipe into head or true), a
@@ -592,7 +607,8 @@ async function main() {
       json = r.switches.has("json");
       options = startable(build(r));
     }
-  } catch (err) {
+  } catch (failed) {
+    const err = (failed.told && fromNowhere(form.value)) || failed;
     // Asked for JSON, a caller reading stdout gets it for a wrong argument
     // too, as for any other failure. The usage of the flags follows on
     // stderr after a run made with flags, for the person who typed them.

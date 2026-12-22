@@ -83,15 +83,8 @@ const ADDRESS = /^[a-z][a-z0-9+.-]*:\/\//i;
 // The files a run reads.
 const inputsOf = (track, options) => [track, options.voice, options.video].filter((name) => name !== undefined && name !== null);
 
-// What the folder the run was started in refuses, before any work, which
-// build() could not know: a folder whose path the system does not give, whole
-// paths given or not; a file whose whole path from there, as ffmpeg is given
-// it, is longer than any file's; and an out folder whose whole path leaves no
-// room for what the run makes in it. An address names no file, which files()
-// says. Nothing on the disk is read, and the command asks as it takes its
-// parameters (musicfit.js), so a --params-once file stays where one of these
-// refuses them.
-function fromStart(track, options) {
+// Refuses to run in a folder whose path the system does not give.
+function startFolder() {
   try {
     process.cwd();
   } catch (err) {
@@ -102,6 +95,18 @@ function fromStart(track, options) {
     // terminal has no permission for (EPERM).
     throw new Error(`The system does not give the path of the folder musicfit was started in (${err.code}): run it from another folder`);
   }
+}
+
+// What the folder the run was started in refuses, before any work, which
+// build() could not know: a folder whose path the system does not give, whole
+// paths given or not; a file whose whole path from there, as ffmpeg is given
+// it, is longer than any file's; and an out folder whose whole path leaves no
+// room for what the run makes in it. An address names no file, which files()
+// says. Nothing on the disk is read, and the command asks as it takes its
+// parameters (musicfit.js), so a --params-once file stays where one of these
+// refuses them.
+function fromStart(track, options) {
+  startFolder();
   for (const name of inputsOf(track, options)) {
     const size = Buffer.byteLength(where(name));
     if (size > PATH_MOST && !ADDRESS.test(name)) throw new Error(`Cannot read ${cut(name)}: from the folder musicfit runs in its whole path is ${size} bytes, longer than any file's path: give it from a folder nearer the root`);
@@ -524,4 +529,4 @@ async function make(track, options, run, video, writes) {
   return { cues: c, analysis: a, plan: p };
 }
 
-module.exports = { fit, files, fromStart, slug, outDir, ADDRESS };
+module.exports = { fit, files, startFolder, fromStart, slug, outDir, ADDRESS };
