@@ -406,12 +406,22 @@ async function ownSound(file, n, start, stream = 0) {
 // the default of ffmpeg 5.0 and newer and there in 4.4 too, lifted the true
 // peak of a loud fit held to -1 dBTP to +3.3 dBTP on 4.4 and 8 alike, and
 // limiting it again to take that off took loudness with it. Both versions
-// know the coder by this name.
+// know the coder by this name. Without intensity stereo (-aac_is 0), which
+// gives both sides one sound over 6.1 kHz, each at its own loudness: a loud
+// noise nearly the same on both sides came out up to 2.3 dB over the true peak
+// it was held to with it, and under that peak without. 24 fits of eight
+// tracks on ffmpeg 8 took 35 encodings without it and 43 with it, one of
+// those left at +2.2 dBTP. On the eight tracks the coder's error in the whole
+// sound is 8 dB lower without it, and 3 dB higher under 6.1 kHz, where it
+// stays 36 dB under the sound. The files keep their size. It is not better on
+// every sound: of 24 fits of eight tracks made for the tests, at -8, -9 and
+// -11 LUFS, 6 were left over -1 dBTP with intensity stereo and 4 without it,
+// two of those 4 at -1.1 and -1.2 dBTP with it.
 // Written, as it is read back, by its name from its own folder (room() in
 // out.js).
 async function encodeAac(samples, file) {
   const name = path.basename(file);
-  await run(["-v", "error", "-f", "f32le", "-ar", String(RATE), "-ac", "2", "-i", "pipe:0", "-c:a", "aac", "-aac_coder", "fast", "-b:a", "256k", "-n", name], samples, { writes: name, cwd: path.dirname(file) });
+  await run(["-v", "error", "-f", "f32le", "-ar", String(RATE), "-ac", "2", "-i", "pipe:0", "-c:a", "aac", "-aac_coder", "fast", "-aac_is", "0", "-b:a", "256k", "-n", name], samples, { writes: name, cwd: path.dirname(file) });
 }
 
 // The video's picture, copied packet for packet, over `sound` (an .m4a),

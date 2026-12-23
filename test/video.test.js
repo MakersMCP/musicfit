@@ -10,9 +10,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
-const { decode, measureFile } = require("../skills/musicfit/scripts/lib/audio");
+const { decode, measure, measureFile } = require("../skills/musicfit/scripts/lib/audio");
 const { READS } = require("../skills/musicfit/scripts/lib/media");
-const { voice, writeWav } = require("./synth");
+const { encodeAac } = require("../skills/musicfit/scripts/lib/video");
+const { random, voice, writeWav } = require("./synth");
 const { fixture, dir } = require("./helpers");
 
 const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
@@ -1771,13 +1772,33 @@ test("a loud fit's video.mp4 keeps its true peak under -1 dBTP, as twoloop, ffmp
   assert.ok(c.video.loudness.integrated >= -11.5, `${c.video.loudness.integrated} LUFS`);
 });
 
-test("the sound of video.mp4 is encoded with ffmpeg's fast AAC coder on any ffmpeg, not with twoloop, ffmpeg 8's default, which lifts the true peak of a loud sound by 3 dB and more", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
+test("the sound of video.mp4 is encoded with ffmpeg's fast AAC coder on any ffmpeg, not with twoloop, ffmpeg 8's default, which lifts the true peak of a loud sound by 3 dB and more, and without intensity stereo", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
   const state = at(`args-${process.hrtime.bigint()}`);
   const run = spawnSync(process.execPath, [CLI, fixture("house").file, "--length", "12", "--hit", "8", "--video", film("film25", { sound: effects() }), "--video-sound", "keep", "--out", at("args-fit")], { encoding: "utf8", env: { ...process.env, FFMPEG_PATH: path.join(__dirname, "fixtures", "argslog", "ffmpeg"), MUSICFIT_TEST_STATE: state } });
   assert.equal(run.status, 0, run.stderr);
   const encodings = fs.readFileSync(state, "utf8").split("\n").filter((line) => / -c:a aac /.test(line));
   assert.ok(encodings.length >= 1, "no AAC was encoded");
-  for (const line of encodings) assert.match(line, / -c:a aac -aac_coder fast -b:a 256k /);
+  for (const line of encodings) assert.match(line, / -c:a aac -aac_coder fast -aac_is 0 -b:a 256k /);
+});
+
+test("a loud noise nearly the same on both sides, held to -1 dBTP, comes out of the AAC encoder at -1 dBTP or under, where intensity stereo lifted it to 0 dBTP and over", async () => {
+  // On ffmpeg 8.0 and 9.0 these read -1.7 to -1.9 dBTP, and 0 to 1.3 with
+  // intensity stereo.
+  for (const seed of [4, 5, 8]) {
+    const r = random(seed);
+    const x = new Float32Array(2 * 4 * RATE);
+    for (let i = 0; i < x.length; i += 2) {
+      const both = 2 * r() - 1;
+      x[i] = both + 0.1 * (2 * r() - 1);
+      x[i + 1] = both + 0.1 * (2 * r() - 1);
+    }
+    const gain = 10 ** ((-1.1 - (await measure(x)).truePeak) / 20);
+    for (let i = 0; i < x.length; i++) x[i] *= gain;
+    const file = at(`alike-${seed}.m4a`);
+    await encodeAac(x, file);
+    const heard = await measureFile(file);
+    assert.ok(heard.truePeak <= -1, `noise ${seed}: true peak ${heard.truePeak} dBTP`);
+  }
 });
 
 test("an AAC encoding that came out quieter than the first lost its loudness to the limiting: the ceiling goes no lower, and video.mp4 keeps the loudness", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
