@@ -248,6 +248,7 @@ npx hands the words after the kit's name to npm's own script shell again, which 
 
 - [launch-film](https://github.com/MakersMCP/launch-film) turns a site into a short launch film, rendered on your machine.
 - [easyscreenshotkit](https://github.com/MakersMCP/easyscreenshotkit) saves clean screenshots of a website's pages.
+- [easysfxkit](https://github.com/MakersMCP/easysfxkit) lays the sounds of clicks, keys and transitions on the moments of a finished demo video.
 - [easybrandkit](https://github.com/MakersMCP/easybrandkit) saves a site's real logo files, colors and fonts as a brand kit.
 
 ## License
