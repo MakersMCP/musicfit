@@ -50,14 +50,16 @@ const HELD_MOST = 64 * 1024 * 1024;
 
 // What the file at a path holds, told by its digest, or null for a longer one
 // and for one that is not to be read. No more is read than its size says, as
-// one that something writes to can grow without end.
+// one that something writes to can grow without end. It is read by place: on
+// macOS the open of /dev/stdin is the process's own, and a read that moves its
+// place would leave nothing for the one that reads the file for the run.
 function holds(at) {
   try {
     return ofFile(at, (fd, { size }) => {
       if (size > HELD_MOST) return null;
       const sum = createHash("sha256");
       const bytes = Buffer.allocUnsafe(1024 * 1024);
-      for (let left = size, n; left > 0 && (n = fs.readSync(fd, bytes, 0, Math.min(left, bytes.length), null)); left -= n) sum.update(bytes.subarray(0, n));
+      for (let left = size, n; left > 0 && (n = fs.readSync(fd, bytes, 0, Math.min(left, bytes.length), size - left)); left -= n) sum.update(bytes.subarray(0, n));
       return sum.digest("hex");
     });
   } catch {

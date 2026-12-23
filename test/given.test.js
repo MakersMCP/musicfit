@@ -68,6 +68,22 @@ test("the descriptor is closed whatever the read does", () => {
   assert.throws(() => fs.fstatSync(open), { code: "EBADF" });
 });
 
+test("a look at what a given file holds moves no place in it, as macOS opens /dev/stdin as the process's own, whose place the run's own read of the file starts at", (t) => {
+  const { file } = place("words the run reads after the look");
+  const own = fs.openSync(file, "r");
+  const { openSync, closeSync } = fs;
+  t.after(() => {
+    Object.assign(fs, { openSync, closeSync });
+    fs.closeSync(own);
+  });
+  fs.openSync = (at, ...rest) => (at === file ? own : openSync(at, ...rest));
+  fs.closeSync = (fd) => (fd === own ? undefined : closeSync(fd));
+  keepGiven(file);
+  assert.equal(changedGiven(), null);
+  const bytes = Buffer.alloc(100);
+  assert.equal(bytes.toString("utf8", 0, fs.readSync(own, bytes, 0, bytes.length, null)), "words the run reads after the look");
+});
+
 test("a given file that stays as it was is the same at every look, by whichever name of its path, read, linked or given other rights too", () => {
   const { at, file } = place();
   assert.equal(changedGiven(), null);
