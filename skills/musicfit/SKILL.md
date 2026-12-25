@@ -56,7 +56,7 @@ A voice the video already holds goes with `--video-sound voice`, not as a copy g
 ## When it goes wrong
 
 - A warning that the tempo could be half or double means the bar lines may be off. If the seams sound like they skip, run again, with a new parameters file, `bpm` set to the other tempo.
-- "No steady beat" means the track is ambient or free; musicfit then joins its parts with one-second crossfades where they sound alike. Listen to every seam.
+- "No steady beat" means the track is ambient or free, or has no stroke in it, as a tone that only holds; musicfit then joins its parts with one-second crossfades where they sound alike. Listen to every seam.
 - If the drop it picked is the wrong one, run with `"analyze": true`, then fit again with `drop` set to one of the candidates in its `cues.json` (`source.dropCandidates`), each run with a new parameters file.
 - A note that some bars play several times means `--hit` is much later than the track's own drop, so its intro repeats. Suggest an earlier `--hit`, or `--drop` with a later candidate.
 - With no steady beat, `beats` and `bars` in `cues.json` are empty lists. Time the edit by `hits` and `seams` instead.

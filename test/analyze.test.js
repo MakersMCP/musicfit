@@ -101,6 +101,56 @@ test("with no pulse at all it falls back to cuts by energy, and says so", async 
   assert.ok(a.bars.length > 10);
 });
 
+// Sounds as analyze() takes them, `seconds` long, from their level at a time.
+const RATE = 24000;
+const sound = (level, seconds = 30) => Float32Array.from({ length: seconds * RATE }, (_, i) => Math.round(level(i / RATE) * 32767) / 32768);
+const sine = (freq, t) => Math.sin(2 * Math.PI * freq * t);
+const chord = (t) => (sine(220, t) + sine(277.18, t) + sine(329.63, t)) / 3;
+const swell = (every, t) => 0.55 - 0.45 * Math.cos((2 * Math.PI * t) / every);
+
+test("a plain tone and a chord that holds or swells have no stroke, so no tempo of theirs is sure", () => {
+  const quiet = [
+    ...[50, 100, 110, 220].map((freq) => [`a tone of ${freq} Hz`, (t) => 0.3 * sine(freq, t)]),
+    ["a quiet tone", (t) => 0.01 * sine(110, t)],
+    ["a tone that starts late and stops early", (t) => (t < 1 || t > 29 ? 0 : 0.3 * sine(110, t))],
+    ["a chord that holds", (t) => 0.4 * chord(t)],
+    ["a chord that swells once", (t) => 0.4 * chord(t) * Math.sin((Math.PI * t) / 30)],
+    ...[4, 8].map((every) => [`a chord that swells every ${every} s`, (t) => 0.4 * chord(t) * swell(every, t)]),
+    ["a low chord of six notes that swells", (t) => 0.12 * [55, 82.4, 110, 164.8, 220, 261.6].reduce((sum, freq) => sum + sine(freq, t), 0) * swell(6, t)],
+    ["a quiet chord that swells", (t) => 0.01 * chord(t) * swell(4, t)],
+  ];
+  for (const [name, level] of quiet) {
+    const a = analyze(sound(level));
+    assert.deepEqual([a.mode, a.tempo, a.confidence.beat, a.beats], ["energy", null, 0, []], name);
+    assert.deepEqual(a.warnings, ["No steady beat found, so the cuts follow the music's energy instead of bar lines."], name);
+  }
+  // A tempo the user gives stands.
+  assert.ok(bpmNear(analyze(sound((t) => 0.3 * sine(110, t)), { bpm: 100 }).tempo.bpm, 100));
+});
+
+test("strokes over the same tone and the same chord are a beat, soft ones too, and so are notes that come in softly and music at a hundredth of its level", async () => {
+  // A soft kick on every beat at 100, `level` high.
+  const kick = (level, t) => level * Math.exp(-18 * (t % 0.6)) * sine(50, t % 0.6);
+  for (const [name, level] of [
+    ["kicks over a tone", (t) => 0.3 * sine(110, t) + kick(0.3, t)],
+    ["soft kicks over a tone", (t) => 0.3 * sine(440, t) + kick(0.03, t)],
+    ["kicks over a chord that swells", (t) => 0.4 * chord(t) * swell(4, t) + kick(0.3, t)],
+    ["notes that come in softly", (t) => 0.4 * Math.min(1, (t % 0.6) / 0.15, (0.6 - (t % 0.6)) / 0.15) * sine([220, 277, 330, 440][Math.floor(t / 0.6) % 4], t)],
+    ["quiet kicks alone", (t) => kick(0.01, t)],
+  ]) {
+    const a = analyze(sound(level));
+    assert.equal(a.mode, "bars", name);
+    assert.ok(bpmNear(a.tempo.bpm, 100), `${name}: ${a.tempo.bpm}`);
+    assert.ok(a.confidence.beat > 0.6, `${name}: ${a.confidence.beat}`);
+  }
+  for (const [name, bpm] of [["house", 124], ["padIntro", 118]]) {
+    const samples = await decode(fixture(name).file, { rate: RATE, channels: 1 });
+    const a = analyze(samples.map((v) => v * 0.01));
+    assert.equal(a.mode, "bars", name);
+    assert.ok(bpmNear(a.tempo.bpm, bpm), `${name}: ${a.tempo.bpm}`);
+  }
+});
+
 test("--bpm sets the tempo when the one found is half or double the real one", async () => {
   const { a } = await read("house", { bpm: 62 });
   assert.ok(bpmNear(a.tempo.bpm, 62, 0.01), `tempo ${a.tempo.bpm}`);

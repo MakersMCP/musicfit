@@ -400,6 +400,41 @@ function estimateTempo(feat, from, to, { bpm: forced } = {}) {
   return { chosen, acf, pulse: comb(acf, chosen.bpm), alternatives, family: best.bpm };
 }
 
+// Whether strokes stand out on the beats found. A sound that only holds or
+// swells has a pulse too: its phase against the frames comes round at an even
+// pace, and that ripple, however small, reads as a tempo as sure as a drum's.
+// So the strongest tenth of the beats, three at the least, have to rise by
+// STROKE, summed over the bands as in the onset strength, with the track set to
+// one loudness first, as the logarithm in it makes a quiet track's strokes
+// small. Three, as a tone that starts and stops has two.
+//
+// Measured so at the last of that tenth: plain tones 0.05 and less, chords that
+// hold or swell 0.3 to 1.1, notes that come in as softly as in a quarter of a
+// second 1.6, kicks as loud as the tone they lie over 1.8 to 13, and the music
+// test/synth.js makes 10 and more. A kick much softer than a tone of its own
+// pitch has less, and is lost under it. A pad of detuned saws, whose voices beat
+// against each other, has 3 to 5, as much as soft strokes have, so its beat can
+// still be called sure.
+const STROKE = 1.25;
+const STROKE_LOUD = -14;
+function hasStrokes(feat, frames, loud) {
+  const { mel, nb } = feat;
+  const gain = 10 ** ((STROKE_LOUD - loud) / 10);
+  const level = (t, b) => Math.log1p(gain * Math.expm1(mel[t * nb + b]));
+  const rise = (frame) => {
+    const t = Math.max(1, Math.round(dsp.peakNear(feat.odf, frame, 3).index));
+    let sum = 0;
+    for (let b = 0; b < nb; b++) {
+      const before = Math.max(...[b - 1, b, b + 1].filter((k) => k >= 0 && k < nb).map((k) => level(t - 1, k)));
+      sum += Math.max(0, level(t, b) - before);
+    }
+    return sum;
+  };
+  const inside = frames.map((f) => Math.max(1, Math.min(feat.n - 2, f)));
+  const rises = inside.map(rise).sort((a, b) => b - a);
+  return rises[Math.max(3, Math.ceil(rises.length / 10)) - 1] >= STROKE;
+}
+
 // Three beats to a bar or four. Two things have to agree on three: the
 // beat-by-beat accents of a bar line (a kick, a change of chord or of
 // loudness), and the onsets, repeating after three and six beats more than
@@ -650,18 +685,24 @@ function analyze(x, options = {}) {
 
   const span = audible.end - audible.start;
   const tempo = span > 4 * FPS ? estimateTempo(feat, audible.start, audible.end + 1, options) : { chosen: null, pulse: 0, alternatives: [] };
-  if (!tempo.chosen) {
+  const noBeat = (why) => {
     result.tempo = null;
     result.confidence = { beat: 0, octave: 0, downbeat: 0 };
-    if (audible.loud < -60) warnings.push("The track is silent.");
-    else warnings.push(span > 4 * FPS ? "No steady beat found, so the cuts follow the music's energy instead of bar lines." : "The track is too short to find a beat in.");
+    warnings.push(why);
     return finishEnergy(result, feat, chroma, audible, options);
+  };
+  const NONE = "No steady beat found, so the cuts follow the music's energy instead of bar lines.";
+  if (!tempo.chosen) {
+    if (audible.loud < -60) return noBeat("The track is silent.");
+    return noBeat(span > 4 * FPS ? NONE : "The track is too short to find a beat in.");
   }
 
   // Beats at the chosen tempo, moved onto their onsets, made regular, and
   // extended over quiet passages at either end.
   const reg = regularize(refineBeats(feat.odf, tempo.chosen.beats));
   const frames = extend(reg.frames, audible.start, audible.end);
+  // A tempo given is the user's own word for the beat.
+  if (!options.bpm && !hasStrokes(feat, frames, audible.loud)) return noBeat(NONE);
   const beats = frames.map((f) => f / FPS);
   const bpm = (60 * FPS) / reg.period;
   const scale = bpm / tempo.chosen.bpm;
