@@ -425,6 +425,39 @@ test("the lock a run killed while it moved its files left is taken over", async 
   assert.deepEqual(fs.readdirSync(folder).sort(), ["FIT.md", "cues.json", "fitted.wav", "seams.png"]);
 });
 
+// A process that has ended and that nobody took up, so its number still
+// answers, as in many a container: what the shell turns into never asks for
+// the child it started. Beside it one that runs.
+async function untaken(t) {
+  const keeper = spawn("/bin/sh", ["-c", "sleep 0 & echo $!; exec sleep 60"], { stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => keeper.kill("SIGKILL"));
+  const pid = Number(await new Promise((resolve) => keeper.stdout.once("data", resolve)));
+  const state = () => /\) (\S)/.exec(fs.readFileSync(`/proc/${pid}/stat`, "latin1"))[1];
+  for (const began = Date.now(); state() !== "Z"; await new Promise((resolve) => setTimeout(resolve, 5))) assert.ok(Date.now() - began < 40_000, `the child is ${state()}`);
+  process.kill(pid, 0);
+  return { ended: pid, runs: keeper.pid };
+}
+
+test("the lock and the hidden folder of a run that was killed go where no process takes it up, though its number still answers", { skip: process.platform !== "linux" && "reads /proc", timeout: 60_000 }, async (t) => {
+  const { ended, runs } = await untaken(t);
+  const folder = goodFit("untaken");
+  fs.writeFileSync(path.join(folder, out.LOCK), `${require("node:os").hostname()} ${ended}\n`);
+  const hidden = [ended, runs].map((pid) => path.join(folder, `.musicfit-part-${pid}-aaaaaaaa`));
+  for (const at of hidden) {
+    fs.mkdirSync(path.join(at, ".tmp"), { recursive: true });
+    age(at, 20);
+  }
+  const run = out.begin(folder);
+  for (const name of ["fitted.wav", "cues.json", "seams.png", "FIT.md"]) fs.writeFileSync(run.file(name), `new ${name}\n`);
+  const started = Date.now();
+  await run.commit();
+  assert.ok(Date.now() - started < 5_000, `moved in after ${Date.now() - started} ms`);
+  assert.deepEqual(hidden.map((at) => fs.existsSync(at)), [false, true]);
+  fs.rmdirSync(path.join(hidden[1], ".tmp"));
+  fs.rmdirSync(hidden[1]);
+  assert.deepEqual(fs.readdirSync(folder).sort(), ["FIT.md", "cues.json", "fitted.wav", "seams.png"]);
+});
+
 test("the hidden folder is made only when the run writes its first file, and one that cannot be made leaves nothing and says why", () => {
   const folder = path.join(dir, "lazy", "deeper", "fit");
   const run = out.begin(folder);
