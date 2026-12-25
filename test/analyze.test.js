@@ -8,6 +8,7 @@ const test = require("node:test");
 const { decode } = require("../skills/musicfit/scripts/lib/audio");
 const { analyze } = require("../skills/musicfit/scripts/lib/analyze");
 const { fixture, matched } = require("./helpers");
+const { random } = require("./synth");
 
 async function read(name, options) {
   const { file, truth } = fixture(name);
@@ -106,21 +107,31 @@ const RATE = 24000;
 const sound = (level, seconds = 30) => Float32Array.from({ length: seconds * RATE }, (_, i) => Math.round(level(i / RATE) * 32767) / 32768);
 const sine = (freq, t) => Math.sin(2 * Math.PI * freq * t);
 const chord = (t) => (sine(220, t) + sine(277.18, t) + sine(329.63, t)) / 3;
+const rich = (freq, t) => [1, 2, 3, 4, 5, 6, 7, 8].reduce((sum, k) => sum + sine(freq * k, t) / k, 0) / 2.5;
+// A kick that glides from `freq` and `over` down to `freq`, `u` seconds after it
+// is struck, and dies away by `decay` a second.
+const glide = (freq, over, decay, u) => Math.min(1, u / 0.002) * Math.exp(-decay * u) * Math.sin(2 * Math.PI * (freq * u + (over / 30) * (1 - Math.exp(-30 * u))));
 const swell = (every, t) => 0.55 - 0.45 * Math.cos((2 * Math.PI * t) / every);
 
 test("a plain tone and a chord that holds or swells have no stroke, so no tempo of theirs is sure", () => {
   const quiet = [
     ...[50, 100, 110, 220].map((freq) => [`a tone of ${freq} Hz`, (t) => 0.3 * sine(freq, t)]),
     ["a quiet tone", (t) => 0.01 * sine(110, t)],
-    ["a tone that starts late and stops early", (t) => (t < 1 || t > 29 ? 0 : 0.3 * sine(110, t))],
+    ["a tone that starts late and stops early", (t) => (t < 1 || t > 13 ? 0 : 0.3 * sine(110, t))],
     ["a chord that holds", (t) => 0.4 * chord(t)],
-    ["a chord that swells once", (t) => 0.4 * chord(t) * Math.sin((Math.PI * t) / 30)],
+    ["a chord that swells once", (t) => 0.4 * chord(t) * Math.sin((Math.PI * t) / 14)],
     ...[4, 8].map((every) => [`a chord that swells every ${every} s`, (t) => 0.4 * chord(t) * swell(every, t)]),
     ["a low chord of six notes that swells", (t) => 0.12 * [55, 82.4, 110, 164.8, 220, 261.6].reduce((sum, freq) => sum + sine(freq, t), 0) * swell(6, t)],
     ["a quiet chord that swells", (t) => 0.01 * chord(t) * swell(4, t)],
+    ["a quiet chord that holds", (t) => 0.004 * chord(t)],
+    // The notes of these beat against each other 21 to 110 times a second, some
+    // about as often as the frames come, which shows as a slow ripple in them.
+    ["a low chord that holds", (t) => (0.4 * (sine(110, t) + sine(130.81, t) + sine(164.81, t))) / 3],
+    ["a chord on G that holds", (t) => (0.4 * (sine(196, t) + sine(246.94, t) + sine(293.66, t))) / 3],
+    ["a tone with overtones", (t) => 0.4 * rich(110, t)],
   ];
   for (const [name, level] of quiet) {
-    const a = analyze(sound(level));
+    const a = analyze(sound(level, 14));
     assert.deepEqual([a.mode, a.tempo, a.confidence.beat, a.beats], ["energy", null, 0, []], name);
     assert.deepEqual(a.warnings, ["No steady beat found, so the cuts follow the music's energy instead of bar lines."], name);
   }
@@ -149,6 +160,43 @@ test("strokes over the same tone and the same chord are a beat, soft ones too, a
     assert.equal(a.mode, "bars", name);
     assert.ok(bpmNear(a.tempo.bpm, bpm), `${name}: ${a.tempo.bpm}`);
   }
+});
+
+test("a kick over a bass as loud as itself, bass notes that come in slowly, a hat far under a chord, a throb and even sixteenths are a beat", () => {
+  // `u` is how many seconds of the beat are over.
+  const drop = (freq, u) => Math.exp(-18 * u) * sine(freq, u);
+  const soft = (freq, u) => Math.min(1, u / 0.015) * Math.exp(-u / 0.08) * sine(freq, u);
+  const crackle = random(1);
+  const noise = Float32Array.from({ length: RATE }, () => crackle() * 2 - 1);
+  const hiss = (u) => Math.exp(-60 * u) * noise[Math.floor(u * RATE)];
+  for (const [name, bpm, level] of [
+    ["a kick that glides over a held sub bass and a pad", 120, (t, u) => 0.35 * sine(50, t) + 0.15 * rich(110, t) + 0.25 * glide(50, 100, 10, u)],
+    ["a kick as loud as the bass of its own pitch under it", 120, (t, u) => 0.35 * sine(55, t) + 0.15 * chord(t) + 0.35 * drop(55, u)],
+    ["a kick half as loud as the bass of its own pitch under it", 120, (t, u) => 0.35 * sine(55, t) + 0.15 * chord(t) + 0.15 * drop(55, u)],
+    ["a soft kick alone over a tone of its own pitch", 97, (t, u) => 0.4 * sine(50, t) + 0.1 * soft(50, u)],
+    ["the same at a hundredth of its level", 97, (t, u) => 0.004 * sine(50, t) + 0.001 * soft(50, u)],
+    ["a soft kick 20 dB under a tone just above it", 100, (t, u) => 0.4 * sine(110, t) + 0.04 * soft(60, u)],
+    ["bass notes that take 50 ms to come in", 120, (t, u) => 0.2 * rich(110, t) + 0.35 * rich(55, t) * Math.min(1, u / 0.05, (0.5 - u) / 0.05)],
+    ["bass notes that take 150 ms to come in", 120, (t, u) => 0.2 * rich(110, t) + 0.35 * rich(55, t) * Math.min(1, u / 0.15, (0.5 - u) / 0.05)],
+    ["a hat 36 dB under a chord", 100, (t, u) => 0.4 * chord(t) + 0.006 * hiss(u)],
+    ["a pad that throbs", 120, (t) => 0.5 * rich(110, t) * (0.75 - 0.25 * Math.cos(4 * Math.PI * t))],
+    ["even sixteenths at 150", 150, (t) => 0.1 * chord(t) + 0.03 * Math.min(1, (t % 0.1) / 0.003) * Math.exp(-(t % 0.1) / 0.03) * sine(1760, t)],
+  ]) {
+    const a = analyze(sound((t) => level(t, t % (60 / bpm)), 20));
+    assert.ok(a.tempo, `${name}: no beat`);
+    assert.ok(bpmNear(a.tempo.bpm, bpm), `${name}: ${a.tempo.bpm}`);
+    assert.ok(a.beats.length > 20, name);
+  }
+});
+
+test("drums that play in less than a tenth of a track are its beat, and so are strokes that lie off the beats found", () => {
+  const late = analyze(sound((t) => 0.3 * rich(110, t) + (t > 55 ? 0.5 * glide(50, 100, 10, t % 0.5) : 0), 60));
+  assert.equal(late.mode, "bars");
+  assert.ok(bpmNear(late.tempo.bpm, 120), `tempo ${late.tempo.bpm}`);
+  // A kick at 100 over a tone of the pitch it ends on, read at twice its tempo
+  // with every beat an eighth of a second beside its strokes.
+  const off = analyze(sound((t) => 0.4 * sine(200, t) + 0.4 * glide(200, 400, 1 / 0.12, t % 0.6), 24));
+  assert.ok(off.tempo && bpmNear(off.tempo.bpm, 200), `tempo ${off.tempo && off.tempo.bpm}`);
 });
 
 test("--bpm sets the tempo when the one found is half or double the real one", async () => {

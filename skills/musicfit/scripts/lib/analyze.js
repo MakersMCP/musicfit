@@ -13,23 +13,35 @@ const FPS = RATE / HOP;
 // ─── frames ────────────────────────────────────────────────────────────────
 
 // Log mel bands, onset strength (the rise of each band from the frame
-// before, summed) in three ranges, and power per frame.
+// before, summed) in three ranges, and power per frame: of the whole, below
+// 200 Hz, and part by part as strokeRise() reads it. Its parts are the FFT's
+// bins one by one below 200 Hz, as a kick and the bass under it lie in one
+// band there, and the bands above.
 function frameFeatures(x) {
   const SIZE = 1024;
   const bands = dsp.melBands(SIZE, RATE, 40, 30, 11000);
   const nb = bands.length;
   const n = Math.floor(x.length / HOP) + 1;
+  const lowEnd = bands.findIndex((band) => band.centre >= 200);
+  const lowBins = Math.floor((200 * SIZE) / RATE);
+  const parts = lowBins + nb - lowEnd;
   const mel = new Float32Array(n * nb);
+  const partPower = new Float32Array(n * parts);
   const tmp = new Float64Array(nb);
+  const squares = new Float64Array(SIZE / 2 + 1);
   dsp.stft(x, {
     size: SIZE,
     hop: HOP,
     each: (t, mags) => {
       dsp.applyBands(bands, mags, tmp);
       for (let b = 0; b < nb; b++) mel[t * nb + b] = Math.log1p(1000 * tmp[b]);
+      for (let k = 0; k < squares.length; k++) squares[k] = mags[k] * mags[k];
+      dsp.applyBands(bands, squares, tmp);
+      // A little of a bin's neighbours goes with it: between two notes lies only
+      // what the window leaks of both, and that ripples.
+      for (let p = 0; p < parts; p++) partPower[t * parts + p] = p < lowBins ? squares[p + 1] + 0.03 * (squares[p] + squares[p + 2]) : tmp[p - lowBins + lowEnd];
     },
   });
-  const lowEnd = bands.findIndex((band) => band.centre >= 200);
   const highStart = bands.findIndex((band) => band.centre >= 3500);
   const odf = new Float64Array(n);
   const low = new Float64Array(n);
@@ -63,7 +75,7 @@ function frameFeatures(x) {
     for (let k = 0; k < lowEnd; k++) e += Math.expm1(mel[t * nb + k]) ** 2;
     lowPower[t] = e / 1e6;
   }
-  return { n, nb, mel, odf, low, mid, high, power, lowPower };
+  return { n, nb, mel, lowBins, parts, partPower, odf, low, mid, high, power, lowPower };
 }
 
 // Pitch-class energy every 50 ms, from 8192-sample windows.
@@ -400,39 +412,70 @@ function estimateTempo(feat, from, to, { bpm: forced } = {}) {
   return { chosen, acf, pulse: comb(acf, chosen.bpm), alternatives, family: best.bpm };
 }
 
-// Whether strokes stand out on the beats found. A sound that only holds or
-// swells has a pulse too: its phase against the frames comes round at an even
-// pace, and that ripple, however small, reads as a tempo as sure as a drum's.
-// So the strongest tenth of the beats, three at the least, have to rise by
-// STROKE, summed over the bands as in the onset strength, with the track set to
-// one loudness first, as the logarithm in it makes a quiet track's strokes
-// small. Three, as a tone that starts and stops has two.
+// Whether a sound has any strokes at all. One that only holds has a pulse too:
+// its phase against the frames comes round at an even pace, and that ripple,
+// however small, reads as a tempo as sure as a drum's. So a tempo counts only
+// where STROKES moments of the track rise by STROKE. It asks no more than that,
+// as a track that loses the beat it has is worse off than a tone that is given
+// one: the drums may play in a few bars alone, or off the beats that were found.
 //
-// Measured so at the last of that tenth: plain tones 0.05 and less, chords that
-// hold or swell 0.3 to 1.1, notes that come in as softly as in a quarter of a
-// second 1.6, kicks as loud as the tone they lie over 1.8 to 13, and the music
-// test/synth.js makes 10 and more. A kick much softer than a tone of its own
-// pitch has less, and is lost under it. A pad of detuned saws, whose voices beat
-// against each other, has 3 to 5, as much as soft strokes have, so its beat can
-// still be called sure.
-const STROKE = 1.25;
-const STROKE_LOUD = -14;
-function hasStrokes(feat, frames, loud) {
-  const { mel, nb } = feat;
-  const gain = 10 ** ((STROKE_LOUD - loud) / 10);
-  const level = (t, b) => Math.log1p(gain * Math.expm1(mel[t * nb + b]));
-  const rise = (frame) => {
-    const t = Math.max(1, Math.round(dsp.peakNear(feat.odf, frame, 3).index));
-    let sum = 0;
-    for (let b = 0; b < nb; b++) {
-      const before = Math.max(...[b - 1, b, b + 1].filter((k) => k >= 0 && k < nb).map((k) => level(t - 1, k)));
-      sum += Math.max(0, level(t, b) - before);
+// Three, as a tone that starts and stops has two.
+const STROKES = 3;
+// Measured at the third strongest rise: a plain tone, a chord of plain tones
+// that holds and one that swells in four seconds or more have 0.06 and less. A
+// kick with a slow attack 12 dB under a tone of its own pitch has 0.2 to 0.5, a
+// hat 36 dB under a chord 0.23, drums, plucked and bowed notes 1 and far more.
+// Only kicks 20 dB under a tone close to their own pitch come as low as
+// ripples, 0.03 to 0.2, and they change its level by less than a decibel.
+//
+// Some sounds without a beat have as much as soft strokes: voices that beat
+// slowly against each other, as in a chord rich in overtones, in detuned saws
+// and in a close chord on a root below 70 Hz, 0.1 to 4, a note with vibrato 1, a
+// chord that swells out of silence 0.16. Their tempo can still be called sure.
+const STROKE = 0.07;
+function hasStrokes(feat, audible) {
+  const rise = strokeRise(feat, audible);
+  // The strongest first. What lies within 200 ms of it is the same stroke.
+  for (let found = 0; found < STROKES; found++) {
+    let top = 0;
+    for (let t = 1; t < feat.n; t++) if (rise[t] > rise[top]) top = t;
+    if (rise[top] < STROKE) return false;
+    rise.fill(0, Math.max(0, top - 20), top + 21);
+  }
+  return true;
+}
+
+// How far the sound rises around each frame, summed over the parts of its
+// spectrum, beyond what it rises by all the time: a stroke's rise is gone
+// AROUND frames before and after, that of a swell is not.
+//
+// The power is averaged over 130 ms, as the notes of a chord beat against each
+// other faster than that. The rise is taken over 60 ms: over 100 ms the
+// sixteenths of 150 BPM would show none, as each is where the last one was. The
+// level is a logarithm that ends 46 dB under the track's own loudness, so a
+// quiet track reads as a loud one does and the noise under it is no sound, and
+// 26 dB under it below 200 Hz, where less is not heard and the window leaks.
+function strokeRise(feat, audible) {
+  const { n, lowBins, parts, partPower } = feat;
+  const REACH = 7;
+  const HALF = 3;
+  const AROUND = 12;
+  const under = (decibels) => 10 ** ((audible.loud - decibels) / 10);
+  const weights = dsp.hann(2 * REACH).slice(1).map((w) => w / REACH);
+  const inside = (t) => Math.max(0, Math.min(n - 1, t));
+  const total = new Float64Array(n);
+  const level = new Float64Array(n);
+  for (let p = 0; p < parts; p++) {
+    const floor = under(p < lowBins ? 26 : 46);
+    for (let t = 0; t < n; t++) {
+      let power = 0;
+      for (let k = 0; k < weights.length; k++) power += weights[k] * partPower[inside(t + k - REACH + 1) * parts + p];
+      level[t] = Math.log1p(power / floor) / 2;
     }
-    return sum;
-  };
-  const inside = frames.map((f) => Math.max(1, Math.min(feat.n - 2, f)));
-  const rises = inside.map(rise).sort((a, b) => b - a);
-  return rises[Math.max(3, Math.ceil(rises.length / 10)) - 1] >= STROKE;
+    for (let t = audible.start; t <= audible.end; t++) total[t] += Math.max(0, level[inside(t + HALF)] - level[inside(t - HALF)]);
+  }
+  const least = (from, to) => Math.min(...total.subarray(Math.max(0, from), to));
+  return total.map((v, t) => v - Math.max(least(t - AROUND, t + 1), least(t, t + AROUND + 1)));
 }
 
 // Three beats to a bar or four. Two things have to agree on three: the
@@ -702,7 +745,7 @@ function analyze(x, options = {}) {
   const reg = regularize(refineBeats(feat.odf, tempo.chosen.beats));
   const frames = extend(reg.frames, audible.start, audible.end);
   // A tempo given is the user's own word for the beat.
-  if (!options.bpm && !hasStrokes(feat, frames, audible.loud)) return noBeat(NONE);
+  if (!options.bpm && !hasStrokes(feat, audible)) return noBeat(NONE);
   const beats = frames.map((f) => f / FPS);
   const bpm = (60 * FPS) / reg.period;
   const scale = bpm / tempo.chosen.bpm;

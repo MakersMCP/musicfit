@@ -231,7 +231,8 @@ npx hands the words after the kit's name to npm's own script shell again, which 
 - The tempo can be read as half or double the real one, the main failure of beat tracking. musicfit warns when both are likely and then cuts only in pairs of bars, which stays on the bar lines either way; `--bpm` settles it.
 - When nothing in a track marks the first beat of the bar, the bar lines can come out a beat off. musicfit says when it is unsure, and the cuts still keep the beat, since they skip whole bars.
 - A groove whose loudest hits fall between the beats over a sparse kick, as in some dembow and afrobeats patterns, can be read half a beat off without a warning. Listen to the first seam.
-- Tracks with no steady beat (ambient, rubato piano, a tone or a chord that only holds or swells) are joined with one-second crossfades where they sound alike, not on bar lines. Listen to every seam.
+- Tracks with no steady beat (ambient, rubato piano, a plain tone or chord that only holds) are joined with one-second crossfades where they sound alike, not on bar lines. Listen to every seam.
+- Some held sounds are still given a tempo they do not have, and called sure: a chord rich in overtones or of detuned voices, as organs and synth pads play them, a close chord in the deep bass, a note with vibrato, a sound that swells out of silence again and again, a tone that stops and starts more than once. Listen to the seams of a track that is only that.
 - A tempo that changes a lot within the track, or a bar of 2/4 in a 4/4 song, can put a seam a beat off.
 - Seams follow bars and sound, not words: in a song with singing a cut can fall in the middle of a line. An instrumental fits best.
 - Lengthening loops bars the track already has, so a 30 second track stretched to 3 minutes repeats, and so does the intro when the drop is asked for much later than the track has it (musicfit says how many times). Ask the music model for a little more than you need.
