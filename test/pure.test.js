@@ -291,6 +291,11 @@ const { compare } = made[0];`;
   assert.deepEqual(report.build, { acts: acts.map(([, act]) => `build: ${act}`), noted: [], changed: [], outcomes: acts.map(([, act]) => ({ refused: `PURE STUB ${act}` })) });
 });
 
+test("the fixture's report comes whole, however long it is", () => {
+  const long = purity(kitWith("long", "", ['"x".repeat(600000)']), [{ argv: ["0"] }]);
+  assert.equal(long.build.outcomes[0].taken.length, 600002);
+});
+
 test("the purity fixture outlives a load that ends the process, and says so, and finds nothing in a kit with no act", () => {
   const ends = purity(kitWith("ends", "process.exit(0);"), [{ object: {} }]);
   assert.match(ends.loadError, /^PURE STUB process\.exit\(0\)$/);
