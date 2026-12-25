@@ -124,6 +124,24 @@ test("a given file that was saved again as it was, or only touched, is told of, 
   }
 });
 
+// Two writes within one tick of the system's clock have one time, and a memory card's
+// clock ticks every two seconds: of two pictures of one length written in a row the
+// second passed for the first on GitHub's Ubuntu 22.04. A time still to come, as of a
+// disk whose clock runs ahead, tells as little.
+test("a given file written again with the length and the time it had is told of where that time is too near to the look, or after it, to tell", () => {
+  for (const [ahead, looks] of [[-1.5, 1], [0, 1], [0, 2], [60, 1]]) {
+    forgetGiven();
+    const { file } = place();
+    const time = Math.round(Date.now() + ahead * 1000) / 1000;
+    fs.utimesSync(file, time, time);
+    for (let n = 0; n < looks; n++) assert.equal(keepGiven(file), null);
+    fs.writeFileSync(file, "the talk");
+    fs.utimesSync(file, time, time);
+    assert.equal(keepGiven(file), WRITTEN);
+    assert.deepEqual(changedGiven(), { file, why: WRITTEN });
+  }
+});
+
 test("a given file that has another number by a later look, as its disk can give it, is the same where it holds what it held at its size and time, and a film past 64 MiB where its size and time are", () => {
   const { at, file } = place();
   const put = (to, make, time = 1700000000) => {
@@ -303,4 +321,20 @@ test("the folder a given file was in is kept from the first look at it, and a pi
   assert.equal(changedGiven(), null);
   forgetGiven();
   assert.equal(homeOf(file), null);
+});
+
+// Another program can hold a file, or its rights, for a moment.
+const unread = { skip: process.platform === "win32" || process.getuid() === 0 ? "no file can be made here that cannot be read" : false };
+
+test("a given file that cannot be read in the moment it is looked at again is not told as changed while the look at it is the same", unread, () => {
+  const { file } = place();
+  const now = Date.now() / 1000;
+  fs.utimesSync(file, now, now);
+  assert.equal(keepGiven(file), null);
+  fs.chmodSync(file, 0);
+  try {
+    assert.equal(changedGiven(), null);
+  } finally {
+    fs.chmodSync(file, 0o600);
+  }
 });

@@ -40,6 +40,12 @@ function look(at) {
 }
 const alike = (x, y) => Boolean(x && y && x.ino) && x.dev === y.dev && x.ino === y.ino;
 
+// Whether a file's time is too near to a look at it, begun at `asked`, to tell of
+// a write that comes next: two writes within one tick of the system's clock have
+// one time, and a memory card's clock ticks every two seconds. One still to come,
+// as of a disk whose clock runs ahead, is too near as well.
+const near = (was, asked) => was.mtimeNs > (BigInt(asked) - 2000n) * 1000000n;
+
 const OTHER = "another file came in its place while the run worked";
 const WRITTEN = "it changed while the run worked. Run it again once nothing writes to it";
 
@@ -68,10 +74,11 @@ function holds(at) {
 }
 
 // Each file the run was given as it was when the run first asked about it:
-// `file`, the name it was given by, `at`, the path the system opened, `was`, the
-// look at it, `sum`, what it held, `once`, see keepGiven(), and `home`, the look
-// at the folder it was in, for links.js holdWay(). By every path the run has
-// asked by, and by the one path.resolve() makes of the first of them.
+// `file`, the name it was given by, `at`, the path the system opened, `was`,
+// the look at it, `near`, whether its time was too near to that look, `sum`,
+// what it held, `once`, see keepGiven(), and `home`, the look at the folder it
+// was in, for links.js holdWay(). By every path the run has asked by, and by
+// the one path.resolve() makes of the first of them.
 const kept = new Map();
 const known = new Map();
 
@@ -83,23 +90,30 @@ const opened = (file) => (path.sep === "\\" ? path.resolve(file) : path.isAbsolu
 // Why the file at a path is no longer the one that was kept, or null. Its size
 // and the time it was written tell that something wrote into it, as `cp new.wav
 // take.wav` does or a program that renders to the same name; its number on the
-// disk, that another file took the name. Another name for the file, other rights
-// or a read change none of these. One saved again as it was is told of too: it
-// was cut short and half there meanwhile, and what a program read of it then is
-// not what it holds. A disk can number a file anew: at every look, as some
-// reached over a network do, or once the system has let the file go from its
-// memory, as FAT and exFAT do, so on a memory card a run that read a film of
-// gigabytes was told that another file had come in its place. So one of the same
-// size and time under another number is the same file where it holds what it held,
-// and a longer one as it is. One that is gone, or gives no look, is left to the
+// disk, that another file took the name. Another name for the file, other
+// rights or a read change none of these. One saved again as it was is told of
+// too: it was cut short and half there meanwhile, and what a program read of it
+// then is not what it holds. A disk can number a file anew: at every look, as
+// some reached over a network do, or once the system has let the file go from
+// its memory, as FAT and exFAT do, so on a memory card a run that read a film
+// of gigabytes was told that another file had come in its place. So one of the
+// same size and time under another number is the same file where it holds what
+// it held, and so is one whose time is too near to the last look to tell; a
+// longer one is as it is. One that is gone, or gives no look, is left to the
 // read that follows, which has the words for that.
 function changed(at, one) {
+  const asked = Date.now();
   const now = look(at);
   if (!now) return null;
   const own = alike(now, one.was) || !alike(now, look(at));
   if (now.size !== one.was.size || now.mtimeNs !== one.was.mtimeNs) return own ? WRITTEN : OTHER;
-  if (!own && one.sum && holds(at) !== one.sum) return OTHER;
+  if ((!own || one.near) && one.sum) {
+    const sum = holds(at);
+    if (!sum && own) return null;
+    if (sum !== one.sum) return own ? WRITTEN : OTHER;
+  }
   one.was = now;
+  one.near = near(now, asked);
   return null;
 }
 
@@ -114,6 +128,7 @@ function changed(at, one) {
 function keepGiven(file, { once = false } = {}) {
   const at = opened(file);
   if (!kept.has(at)) {
+    const asked = Date.now();
     const was = look(at);
     const resolved = path.resolve(file);
     // The same file by another name of its path is known from its first look on.
@@ -121,7 +136,7 @@ function keepGiven(file, { once = false } = {}) {
     if (other && alike(was, look(other.at))) kept.set(at, other);
     else {
       if (was && was.isFile()) {
-        const one = { file, at, was, sum: holds(at), once, home: look(path.dirname(resolved)) };
+        const one = { file, at, was, near: near(was, asked), sum: holds(at), once, home: look(path.dirname(resolved)) };
         kept.set(at, one);
         if (!other) known.set(resolved, one);
       }
