@@ -17,7 +17,7 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { oneLine, toJson, RAW_BEFORE } = require("./report");
-const { cut } = require("./params");
+const { cut, oneFile } = require("./params");
 const { allAsGiven, quoted, stopChildren } = require("./audio");
 const { ownLines } = require("./unread");
 const { holdWay } = require("./links");
@@ -813,7 +813,6 @@ function plainly(err) {
 // another run holds one. When its line cannot be written, as when the disk
 // fills in between, it goes again, so the folder is as it was.
 const holder = () => `${os.hostname()} ${process.pid}\n`;
-const numberOf = (s) => (s && s.ino ? `${s.dev}:${s.ino}` : null);
 function lock(at, way) {
   let fd;
   try {
@@ -822,10 +821,10 @@ function lock(at, way) {
     if (err.code === "EEXIST") return null;
     throw err;
   }
-  const made = { at, id: null };
+  const made = { at, look: null };
   let open = true;
   try {
-    made.id = numberOf(fs.fstatSync(fd, { bigint: true }));
+    made.look = fs.fstatSync(fd, { bigint: true });
     fs.writeSync(fd, holder());
     open = false;
     fs.closeSync(fd);
@@ -851,11 +850,12 @@ function lock(at, way) {
 // the number of this one. A disk can give a file another number at a later look,
 // as a FAT one does, so in the folder the run began with (`way`, see wayTo())
 // the line alone tells it.
-function unlock({ at, id }, way) {
+function unlock({ at, look }, way) {
   try {
     const text = readSmall(at, 4096);
     if (text === null || !holder().startsWith(text)) return;
-    const same = id !== null && numberOf(fs.lstatSync(at, { bigint: true, throwIfNoEntry: false })) === id;
+    const now = fs.lstatSync(at, { bigint: true, throwIfNoEntry: false });
+    const same = Boolean(look && now && look.ino) && oneFile(now, look);
     if (same || !way.wrong()) fs.unlinkSync(at);
   } catch {
     // Gone already.

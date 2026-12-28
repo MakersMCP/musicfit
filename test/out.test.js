@@ -1275,6 +1275,30 @@ test("a run takes away the lock it made and no other: one another run has put th
   }
 });
 
+// So Node 22.12 to 22.16, 24.0 and 24.1 look at a file on Windows 11.
+test("a run takes away its own lock from another folder that came in its folder's place, where a look at the lock by its name gives no disk too", async () => {
+  const folder = outDir("no-disk-lock");
+  fs.mkdirSync(folder);
+  const at = path.join(folder, out.LOCK);
+  const { lstatSync } = fs;
+  const run = await fitted(out.begin(folder), "one");
+  try {
+    after("closeSync", () => fs.existsSync(at), () => {
+      fs.renameSync(folder, `${folder}-was`);
+      fs.mkdirSync(folder);
+      fs.renameSync(path.join(`${folder}-was`, out.LOCK), at);
+      fs.lstatSync = (name, options) => {
+        const s = lstatSync(name, options);
+        return s && name === at && options.bigint ? Object.assign(s, { dev: 0n }) : s;
+      };
+    });
+    await assert.rejects(async () => run.commit(), /another folder came in its place/);
+  } finally {
+    fs.lstatSync = lstatSync;
+  }
+  assert.deepEqual(fs.readdirSync(folder), []);
+});
+
 // Runs the command with an ffmpeg that has `act`, a line of the shell, done
 // once: before its first call with the word `at` among its arguments, or
 // `when` it is "after", right after it. `calls` are the arguments of each call.
