@@ -328,7 +328,7 @@ function sameFile(a, b) {
     const y = fs.statSync(b, { bigint: true });
     // A disk that keeps no file numbers gives 0; the real paths stand in.
     if (!x.ino || !y.ino) return fs.realpathSync.native(a) === fs.realpathSync.native(b);
-    return x.dev === y.dev && x.ino === y.ino;
+    return oneFile(x, y);
   } catch {
     return false;
   }

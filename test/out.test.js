@@ -875,6 +875,27 @@ test("an input that is a file the run replaces or removes once it ends well is r
   assert.deepEqual(snapshot(folder), before);
 });
 
+// So Node 22.12 to 22.16, 24.0 and 24.1 look at a file on Windows 11: by its own
+// name it has no disk, by a link to it it has one.
+test("an input given by a link to a file the run replaces is known as that file where a look by its own name gives no disk, and another file is not", () => {
+  const { sameFile } = require("../skills/musicfit/scripts/lib/out");
+  const folder = path.join(dir, "link-to-own");
+  fs.mkdirSync(folder);
+  const [own, other, link] = ["fitted.wav", "other.wav", "link.wav"].map((name) => path.join(folder, name));
+  for (const file of [own, other]) fs.writeFileSync(file, "x");
+  fs.symlinkSync(own, link);
+  const { statSync } = fs;
+  fs.statSync = (at, ...rest) => {
+    const s = statSync(at, ...rest);
+    return s && typeof s.dev === "bigint" && !fs.lstatSync(at).isSymbolicLink() ? Object.assign(s, { dev: 0n }) : s;
+  };
+  try {
+    assert.deepEqual([[link, own], [own, link], [own, own], [link, other], [other, own]].map(([a, b]) => sameFile(a, b)), [true, true, true, false, false]);
+  } finally {
+    fs.statSync = statSync;
+  }
+});
+
 test("a track named in any script gets a folder of its own, and one with no letters a short hash", () => {
   const { slug } = require("../skills/musicfit/scripts/lib/fit");
   assert.equal(slug("песня один.wav"), "песня-один");
