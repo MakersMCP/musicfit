@@ -219,6 +219,7 @@ async function readVideo(track, o) {
   fits(picture, o.length, o.fps);
   if (adopted && !picture.constant) o.warnings.push(`${picture.name} has no steady frame rate, so the frames in cues.json count at its average, ${fpsText(o.fps)} fps.`);
   if (!adopted && Math.abs(picture.fps - o.fps) > picture.fps * 0.0005) o.warnings.push(`${quoted(picture.name)} runs at ${fpsText(picture.fps)} fps and --fps is ${fpsText(o.fps)}, so the frames in cues.json are not the video's: leave --fps out, or give --fps ${fpsText(picture.fps)}, to count them as the video does.`);
+  if (picture.stands) o.warnings.push(`${picture.name}'s last frame comes at ${picture.stands.at.toFixed(2)} s and stands to its end at ${picture.seconds.toFixed(2)} s, and only the length the file states says so.`);
   // Only the picture and the new sound go into video.mp4.
   if (picture.subtitles) o.warnings.push(picture.subtitles === 1 ? `${picture.name} has a subtitle stream, which is not in video.mp4.` : `${picture.name} has ${picture.subtitles} subtitle streams, which are not in video.mp4.`);
 
@@ -521,7 +522,7 @@ async function make(track, options, run, video, writes) {
     if (places) await cameOut(places, under, music);
     const { at: m4a, m: level } = await aac(under, (round) => run.scratch(`sound.m4a.${round}.m4a`), options.lufs, { limit: limited });
     under = null;
-    await mux(options.video, m4a, run.file("video.mp4"), { picture: picture.picture, comment: mark(version), start: picture.start });
+    await mux(options.video, m4a, run.file("video.mp4"), { picture: picture.picture, comment: mark(version), start: picture.start, stands: picture.stands, seconds: picture.seconds });
     laid = { ...picture, sound: video.sound, same: video.same, duck: depth, over: places ? KEEP_OVER : null, spans: video.spans, places, loudness: level };
     // The places keep could not set KEEP_OVER dB over the music, said as
     // they came out.

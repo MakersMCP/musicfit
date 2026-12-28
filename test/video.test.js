@@ -1631,6 +1631,113 @@ test("frames left out of a steady rate are places in it: a recording that droppe
   assert.deepEqual(packets(path.join(at("tail-gap-fit"), "video.mp4")), packets(cut));
 });
 
+// A recording of a screen as a browser writes it, silent unless it has a `sound`:
+// 97 frames, 12 a second, the last at 8 s, and the length a web app wrote into it
+// once it was over, `says` seconds. What ffmpeg alone adds, its name and a length of
+// the track's own, is taken out. The frames start `from` milliseconds in, and some
+// are stored after later ones, but not beside a sound: ffmpeg 4.4 writes the first
+// two of such frames 21 ms early there.
+function recorded(name, says, { sound = null, from = 0, frames = 97, at: when = "N*1000/12" } = {}) {
+  const file = at(`${name}.mkv`);
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=30:d=9", ...(sound ? ["-i", sound] : []), "-map", "0:v:0", ...(sound ? ["-map", "1:a:0", "-c:a", "aac", "-t", "8.5"] : []), "-vf", `trim=end_frame=${frames},settb=1/1000,setpts='${when}+${from}'`, FPS_MODE, FPS_MODE === "-vsync" ? "0" : "passthrough", "-enc_time_base:v", "1:1000", "-c:v", "mpeg4", "-q:v", "6", "-bf", sound ? "0" : "2", file]);
+  const bytes = fs.readFileSync(file);
+  const length = bytes.indexOf(Buffer.from([0x44, 0x89, 0x88]));
+  assert.ok(length > 0 && length < 4000, "it says how long it is near its start");
+  bytes.writeDoubleBE(says * 1000, length + 3);
+  for (const word of ["DURATION", "Lavf"]) for (let i = bytes.indexOf(word); i >= 0; i = bytes.indexOf(word)) bytes.write("X", i);
+  fs.writeFileSync(file, bytes);
+  return file;
+}
+
+test("a silent recording of a screen is as long as a web app wrote into it: its last frame stands to there, in video.mp4 too", () => {
+  const { file: track } = fixture("house");
+  const video = recorded("stands", 12);
+  const out = at("stands-fit");
+  const run = cli([track, "--length", "12", "--hit", "8", "--video", video, "--out", out]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /stands\.mkv's last frame comes at 8\.00 s and stands to its end at 12\.00 s, and only the length the file states says so\./);
+  const c = cuesOf(out);
+  assert.deepEqual([c.video.length, c.video.frames, c.video.fps, c.video.steady, c.video.stands], [12, 97, 12, true, true]);
+  const made = path.join(out, "video.mp4");
+  assert.deepEqual(packets(made), packets(video));
+  // Every frame is shown at its time, and the picture ends with the sound where this
+  // ffmpeg can say so of its last frame.
+  const can = /^ +-duration /m.test(ffmpeg(["-h", "bsf=setts"]).stdout);
+  const right = (file, frames) => {
+    const listed = ffmpeg(["-i", file, "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "pipe:1"]).stdout;
+    const unit = /^#tb 0: (\d+)\/(\d+)/m.exec(listed).slice(1).reduce((x, y) => x / y);
+    const times = listed.split("\n").filter((l) => /^0,/.test(l)).map((l) => Number(l.split(",")[2]) * unit).sort((x, y) => x - y);
+    assert.ok(times.length === frames && times.every((time, i) => Math.abs(time - i / 12) < 0.002), times.join(" "));
+    // The length the MP4 states of its first track, the picture. What ffmpeg lists of
+    // a packet's own length is no measure of it: ffmpeg 6.1 gives those of a picture
+    // with B-frames one length for all.
+    const bytes = fs.readFileSync(file);
+    const long = bytes.readUInt32BE(bytes.indexOf("tkhd") + 24) / bytes.readUInt32BE(bytes.indexOf("mvhd") + 16);
+    assert.ok(can ? Math.abs(long - 12) < 0.002 : long < 8.5, `${long}`);
+  };
+  right(made, 97);
+  // One whose last packet is decoded before it is shown.
+  assert.equal(cli([track, "--length", "12", "--video", recorded("stands-98", 12, { frames: 98 }), "--out", at("stands-98-fit")]).status, 0);
+  right(path.join(at("stands-98-fit"), "video.mp4"), 98);
+  assert.match(said(made), /Duration: 00:00:12\.0/);
+  // The length its frames alone give is offered no more, and no count of frames with it.
+  const short = cli([track, "--length", "8.083", "--video", video, "--out", at("stands-short")]);
+  assert.equal(short.status, 1);
+  assert.match(short.stderr, /"stands\.mkv" is 12\.00 s long and --length is 8\.08 s: give --length 12\s*$/);
+  // One with a sound, which would have run on, and one that states a day, end with their frames.
+  for (const [name, says, sound] of [["stands-heard", 12, bed()], ["stands-day", 86400, null]]) {
+    const refused = cli([track, "--length", "12", "--video", recorded(name, says, { sound }), ...(sound ? ["--video-sound", "drop"] : []), "--out", at(`${name}-fit`)]);
+    assert.equal(refused.status, 1, name);
+    assert.match(refused.stderr, /is 8\.\d\d s long \(97 frames at 12 fps\) and --length is 12\.00 s: give --length 8\.\d+, or 97f/, name);
+  }
+  // No count of its frames is offered where one would end a second before it, and
+  // a rate on average is told as the one up to its last frame.
+  const slow = cli([track, "--length", "14", "--video", recorded("stands-slow", 12.55, { frames: 12, at: "N*1000" }), "--out", at("stands-slow-fit")]);
+  assert.match(slow.stderr, /"stands-slow\.mkv" is 12\.55 s long and --length is 14\.00 s: give --length 12\.55\s*$/);
+  const uneven = cli([track, "--length", "12", "--video", recorded("stands-uneven", 12, { at: "N*70+10*mod(N,3)+7*mod(N,5)" }), "--out", at("stands-uneven-fit")]);
+  assert.equal(uneven.status, 0, uneven.stderr);
+  assert.match(fs.readFileSync(path.join(at("stands-uneven-fit"), "FIT.md"), "utf8"), /97 frames, [\d.]+ fps on average up to the last of them, 12\.00 s\)/);
+  // One with a second picture track, which runs on, ends with its own frames.
+  const two = at("stands-two.mkv");
+  ffmpeg(["-i", video, "-f", "lavfi", "-i", "color=s=64x64:r=5:d=12", "-map", "0:v", "-map", "1:v", "-c:v", "mpeg4", "-q:v", "6", two]);
+  const own = cli([track, "--length", "12", "--video", two, "--out", at("stands-two-fit")]);
+  assert.match(own.stderr, /"stands-two\.mkv" is 8\.\d\d s long/);
+  // That length counts from the clock's 0, and the frames from the first of them.
+  const late = cli([track, "--length", "13", "--video", recorded("stands-late", 13, { from: 1000 }), "--out", at("stands-late-fit")]);
+  assert.equal(late.status, 1);
+  assert.match(late.stderr, /"stands-late\.mkv" is 12\.00 s long and --length is 13\.00 s: give --length 12\s*$/);
+});
+
+test("a silent file that states more than it holds is as long as its frames: a clip ffmpeg wrote into a pipe out of a longer film, and a recording whose bytes go wrong part way", async () => {
+  const { probe } = require("../skills/musicfit/scripts/lib/video");
+  const film = at("holds-less.mkv");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=12:d=20", "-c:v", "mpeg4", "-q:v", "6", "-g", "12", film]);
+  const clip = at("holds-less-clip.mkv");
+  const fd = fs.openSync(clip, "w");
+  const piped = spawnSync(FFMPEG, ["-v", "error", "-ss", "5", "-t", "3", "-i", film, "-c", "copy", "-f", "matroska", "pipe:1"], { stdio: ["ignore", fd, "pipe"] });
+  fs.closeSync(fd);
+  assert.equal(piped.status, 0, String(piped.stderr));
+  assert.match(said(clip), /Duration: 00:00:20\.0/);
+  const { seconds, stands } = await probe(clip);
+  assert.ok(stands === null && Math.abs(seconds - 3) < 0.1, `${seconds} s`);
+  // One ffmpeg could go back in has the picture's own length beside the file's.
+  const own = at("holds-own.mkv");
+  ffmpeg(["-i", clip, "-c", "copy", own]);
+  const bytes = fs.readFileSync(own);
+  bytes.writeDoubleBE(6000, bytes.indexOf(Buffer.from([0x44, 0x89, 0x88])) + 3);
+  bytes.write("00:00:06.000000000", bytes.indexOf("00:00:03."));
+  fs.writeFileSync(own, bytes);
+  assert.equal((await probe(own)).seconds, 6);
+  // As a copy that broke off leaves it in a file that had its whole size from the start.
+  const whole = fs.readFileSync(recorded("holds-less-whole", 12));
+  for (const [name, byte] of [["zeros", () => 0], ["others", (i) => (i * 7919) % 251]]) {
+    const file = at(`holds-less-${name}.mkv`);
+    fs.writeFileSync(file, whole.map((b, i) => (i < whole.length * 0.6 ? b : byte(i))));
+    const read = await probe(file);
+    assert.ok(read.stands === null && read.seconds > 2 && read.seconds < 8, `${name}: ${read.seconds} s`);
+  }
+});
+
 test("a 29.97 fps video counts at 29.97 and a 30 fps one at 30, even in a timebase of whole milliseconds", async () => {
   const { probe, fpsText } = require("../skills/musicfit/scripts/lib/video");
   for (const ext of ["mp4", "mkv"]) {

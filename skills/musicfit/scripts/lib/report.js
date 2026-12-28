@@ -129,6 +129,7 @@ function cues({ version, track, analysis: a, plan: p, result: r, options, loudne
           fps: Math.round(video.fps * 1000) / 1000,
           frames: video.frames,
           steady: video.constant,
+          ...(video.stands ? { stands: true } : {}),
           picture: video.picture,
           sound: video.sound,
           same: video.same,
@@ -250,7 +251,7 @@ function fitMarkdown(c, { trackName, head = 0 }) {
   if (c.video) {
     const v = c.video;
     const level = v.loudness.integrated !== null ? `, the whole at ${v.loudness.integrated} LUFS with true peaks at ${v.loudness.truePeak} dBTP after the AAC encoding` : "";
-    const frames = v.steady ? `${v.frames} frames at ${v.fps} fps` : `${v.frames} frames, ${v.fps} fps on average`;
+    const frames = v.steady ? `${v.frames} frames at ${v.fps} fps` : `${v.frames} frames, ${v.fps} fps on average${v.stands ? " up to the last of them" : ""}`;
     lines.push(`\`video.mp4\` is ${md(v.source)} with ${underVideo(c)}: its picture as it was (${v.picture}, ${frames}, ${sec(v.length)})${level}.`, "");
   }
   if (c.tempo) {

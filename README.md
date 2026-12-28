@@ -73,7 +73,7 @@ The lists are cut short here; the file has every beat and bar.
 
 ## Laying it under a video
 
-Give `--video` the video the track is for, and musicfit also writes `video.mp4`: that video's picture, copied as it is and never encoded again, with the fitted track under it at the loudness target. The video has to be `--length` long to a frame, counted from its first frame, and without `--fps` the frames count at its own frame rate.
+Give `--video` the video the track is for, and musicfit also writes `video.mp4`: that video's picture, copied as it is and never encoded again, with the fitted track under it at the loudness target. The video has to be `--length` long to a frame, counted from its first frame, and without `--fps` the frames count at its own frame rate. A silent recording of a screen in WebM or Matroska, as a browser makes it, can say how long its last frame stands by the file's length alone: it counts as that long, and the frame stands to there in `video.mp4` too, but with ffmpeg 4.4, which cannot write that into it.
 
 `--video-sound` says what becomes of the video's own sound:
 
