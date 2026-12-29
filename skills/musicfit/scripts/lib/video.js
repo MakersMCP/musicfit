@@ -16,6 +16,7 @@ const path = require("node:path");
 const { RATE, run, decode, gone, where, opening, reason, quoted } = require("./audio");
 const { blocks } = require("./breathe");
 const { damaged, boxes, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
+const { writerOf } = require("./matroska");
 
 const num = (x, digits) => String(Number(x.toFixed(digits)));
 
@@ -87,6 +88,18 @@ async function beside(input) {
   return { sounds: await each("a"), subtitles: await each("s"), more: (await each("V")).length > 1 };
 }
 
+// Whether any track of sound holds something. A file can mark none of a
+// sound's packets as one that playing can start at, and a copy passes over
+// such ones but for -copyinkf.
+async function heard(input) {
+  try {
+    return /^\d/m.test(await framecrc(["-v", "error", ...input, "-map", "0:a", "-c", "copy", "-copyinkf:a", "-frames:a", "1"]));
+  } catch (err) {
+    if (err.unstarted || err.stopped) throw err;
+    return true;
+  }
+}
+
 // What framecrc wrote of the streams `args` give it, as text.
 async function framecrc(args) {
   const { chunks } = await run([...args, "-f", "framecrc", "pipe:1"]);
@@ -133,13 +146,13 @@ const saysItHolds = async (input) => lengthIn(await listed(input));
 
 // The same of a Matroska or a WebM, or 0 where ffmpeg wrote it into a pipe, as
 // what makes a clip on a server may: it leaves the length of the film it read
-// in there, however short a part of it the clip is. Such a file names ffmpeg as
-// what wrote it and gives no length of its picture alone, which ffmpeg writes
-// into every file it can go back in.
-async function ownLength(input) {
+// in there, however short a part of it the clip is. Such a file says that ffmpeg
+// wrote it and gives no length of its picture alone, which ffmpeg writes into
+// every file it can go back in.
+async function ownLength(file, { input, skip }) {
   const text = await listed(input);
   const [read] = text.split(/^(?:Stream mapping:|Output #0,)/m);
-  return /^ +encoder *: Lavf/im.test(read) && !/^ +DURATION *: \d/m.test(read) ? 0 : lengthIn(text);
+  return !/^ +DURATION *: \d/m.test(read) && writerOf(file, skip).startsWith("Lavf") ? 0 : lengthIn(text);
 }
 
 // What ffmpeg's reader of Matroska and WebM says of one whose bytes go wrong
@@ -200,7 +213,7 @@ async function probe(file) {
   const at = where(file);
   // How every call here opens it: by the format its own first bytes tell,
   // which refuses a file of no kind musicfit reads.
-  const { format, input } = opening(file);
+  const { format, skip, input } = opening(file);
   // An MP4 or a MOV whose index stops part way, as one whose recording or
   // download was cut off inside it: where it stops in the list of where the
   // picture's chunks are, or before the sound's part of it, ffmpeg says
@@ -234,13 +247,17 @@ async function probe(file) {
   const unit = tb ? Number(tb[1]) / Number(tb[2]) : 0;
   let frames = 0;
   const packets = [];
+  const hidden = [];
   for (const line of crc.split("\n")) {
     if (!/^\d/.test(line)) continue;
     const fields = line.split(",").map((s) => s.trim());
     const flags = fields.map((f) => /^F=0x([0-9a-f]+)$/i.exec(f)).find(Boolean);
-    if (flags && parseInt(flags[1], 16) & 4) continue;
-    frames++;
     const [, dts, pts, duration] = fields.map(Number);
+    if (flags && parseInt(flags[1], 16) & 4) {
+      hidden.push({ at: pts, dts });
+      continue;
+    }
+    frames++;
     const at = pts > -1e15 ? pts : dts > -1e15 ? dts : NaN;
     if (Number.isFinite(at)) packets.push({ at, duration });
   }
@@ -312,10 +329,11 @@ async function probe(file) {
   // then writes into the file as its length, counted from the clock's 0.
   // The video runs to there, where it was refused with a --length that cut
   // its last screen off. Not by a length that is an hour more, as a wrong
-  // one can state days, nor by that of a file whose bytes go wrong.
-  const silent = format === "matroska" && !sounds.length && !subtitles.length && !more && !AMISS.test(ownLines(said, at));
-  const whole = silent ? (await ownLength(input)) - Math.max(0, start) : 0;
-  const stands = whole > seconds + 0.5 && whole <= seconds + 3600;
+  // one can state days, nor by that of a file whose bytes go wrong. A recorder
+  // can name a track of sound that none ever came to.
+  const alone = format === "matroska" && !subtitles.length && !more && !AMISS.test(ownLines(said, at));
+  const whole = alone ? (await ownLength(at, { input, skip })) - Math.max(0, start) : 0;
+  const stands = whole > seconds + 0.5 && whole <= seconds + 3600 && !(sounds.length && (await heard(input)));
 
   // A steady rate from the first frame to the last, which a timebase in
   // whole milliseconds rounds no frame of; else frames over the time. At a
@@ -329,6 +347,9 @@ async function probe(file) {
     // file's length alone says how long that one stands, else null.
     stands: stands ? { frame: frames - 1, at: (times[times.length - 1] - first) * unit } : null,
     start,
+    // When each picture is decoded, from the first one shown, that the file
+    // holds past the end an editor cut the video to, and hides.
+    past: hidden.filter(({ at, dts }) => at > times[times.length - 1] && dts > -1e15).map(({ dts }) => (dts - first) * unit),
     frames: constant && span > 0 ? places + 1 : frames,
     fps: constant && span > 0 ? nominal(places / span) : frames / seconds,
     constant,
@@ -478,9 +499,15 @@ async function encodeAac(samples, file) {
 // decoding time in the place of the time it is shown at. ffmpeg 4.4's setts sets
 // no length: the picture then ends before the sound, and Chrome holds its last
 // frame until the sound is over.
-async function mux(file, sound, out, { picture, comment, start, stands = null, seconds }) {
+// An editor can cut a video to its end without coding it again: the file still
+// holds the pictures `past` that end, and hides them. ffmpeg copies all of them,
+// and before its version 9 they were shown again, so the copy ends where the
+// video does, and its sound. The few that its last pictures are decoded from
+// come along.
+async function mux(file, sound, out, { picture, comment, start, stands = null, seconds, past = [] }) {
   const tag = picture === "hevc" ? ["-tag:v", "hvc1"] : [];
-  const copy = (more) => run(["-v", "error", "-copyts", "-itsoffset", (-start).toFixed(6), ...opening(file).input, "-f", "mov", "-i", path.basename(sound), "-map", "0:V:0", "-map", "1:a:0", "-c", "copy", ...more, ...tag, "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-metadata", `comment=${comment}`, "-movflags", "+faststart", "-n", where(out)], null, { writes: where(out), cwd: path.dirname(sound) });
+  const cut = past.some((at) => at >= seconds) ? ["-t", seconds.toFixed(6)] : [];
+  const copy = (more) => run(["-v", "error", "-copyts", "-itsoffset", (-start).toFixed(6), ...opening(file).input, "-f", "mov", "-i", path.basename(sound), "-map", "0:V:0", "-map", "1:a:0", "-c", "copy", ...more, ...cut, ...tag, "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-metadata", `comment=${comment}`, "-movflags", "+faststart", "-n", where(out)], null, { writes: where(out), cwd: path.dirname(sound) });
   const holds = stands && ["-bsf:v", `setts=pts=PTS:dts=DTS:duration='if(eq(N,${stands.frame}),${seconds}/TB-PTS,DURATION)'`];
   const held = holds && (await copy(holds).then(() => true, (err) => {
     if (err.stopped || err.unstarted) throw err;

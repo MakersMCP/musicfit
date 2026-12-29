@@ -123,7 +123,8 @@ function packets(file) {
     .map((l) => l.split(",").slice(4, 6).join(",").trim());
 }
 
-const said = (file) => spawnSync(FFMPEG, ["-hide_banner", "-nostdin", "-i", file], { encoding: "utf8" }).stderr;
+// On Windows its lines end in CR LF.
+const said = (file) => spawnSync(FFMPEG, ["-hide_banner", "-nostdin", "-i", file], { encoding: "utf8" }).stderr.replace(/\r\n/g, "\n");
 const cuesOf = (out) => JSON.parse(fs.readFileSync(path.join(out, "cues.json"), "utf8"));
 
 // The plain fit every --video fit below is held against.
@@ -651,11 +652,14 @@ test("a click in the first 5 ms of a video's own sound, where no music plays yet
   const c = cuesOf(out);
   assert.equal(c.start.kind, "silence");
   assert.ok(c.video.spans[0].from < 0.01 && c.video.spans[0].over === null, JSON.stringify(c.video.spans));
+  // With ffmpeg 9.1 it comes out at -14.6 LUFS, its true peaks at the bound, and
+  // the run says so.
   const loudness = await measureFile(path.join(out, "video.mp4"));
-  assert.ok(Math.abs(loudness.integrated + 14) <= 0.5, `${loudness.integrated} LUFS`);
+  assert.ok(Math.abs(loudness.integrated + 14) <= 0.7, `${loudness.integrated} LUFS`);
   assert.ok(loudness.truePeak <= -1, `true peak ${loudness.truePeak} dBTP`);
-  assert.match(fs.readFileSync(path.join(out, "FIT.md"), "utf8"), /, the whole set to -14 LUFS, measured after the AAC encoding\./);
-  assert.deepEqual(c.warnings, []);
+  const short = loudness.integrated < -14.5;
+  assert.match(fs.readFileSync(path.join(out, "FIT.md"), "utf8"), short ? /, the whole raised toward -14 LUFS but stopped at -14\.\d LUFS/ : /, the whole set to -14 LUFS, measured after the AAC encoding\./);
+  assert.equal(c.warnings.length, short ? 1 : 0, c.warnings.join("\n"));
 });
 
 test("a video whose only sounds are short clicks is asked about, keep sets the clicks over the music with fitted.wav as it was, and voice finds no speech in them", async () => {
@@ -1542,7 +1546,7 @@ test("a video.mp4 musicfit did not write is refused, a run without --video leave
   fs.writeFileSync(path.join(out, "video.mp4"), "their video\n");
   const refused = cli([fixture("house").file, "--length", "12", "--video", film("mute"), "--out", out]);
   assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /musicfit: .*theirs\/video\.mp4 is a file no musicfit cues\.json there lists, and this run would replace it: move it, or give another --out\n$/);
+  assert.match(refused.stderr, /musicfit: .*theirs[\\/]video\.mp4 is a file no musicfit cues\.json there lists, and this run would replace it: move it, or give another --out\n$/);
   assert.doesNotMatch(refused.stderr, /Reading/);
   const plainRun = cli([fixture("house").file, "--length", "12", "--out", out]);
   assert.equal(plainRun.status, 0, plainRun.stderr);
@@ -1631,6 +1635,66 @@ test("frames left out of a steady rate are places in it: a recording that droppe
   assert.deepEqual(packets(path.join(at("tail-gap-fit"), "video.mp4")), packets(cut));
 });
 
+// An MP4 an editor cut to `seconds` without coding it again, as a phone does with a
+// recording of its screen: the file goes on, and its edit lists alone end it there.
+function cutByEdits(file, name, seconds) {
+  const bytes = fs.readFileSync(file);
+  const second = bytes.readUInt32BE(bytes.indexOf("mvhd") + 16);
+  for (let at = bytes.indexOf("elst"); at >= 0; at = bytes.indexOf("elst", at + 4)) bytes.writeUInt32BE(seconds * second, at + 12);
+  const cut = at(name);
+  fs.writeFileSync(cut, bytes);
+  return cut;
+}
+
+test("a video whose end an editor cut off without coding it again keeps that end out of video.mp4, but for the few pictures its last ones are decoded from", () => {
+  const whole = at("uncut.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=30:d=8", "-c:v", "libx264", "-g", "240", "-bf", "2", "-pix_fmt", "yuv420p", whole]);
+  // A phone's editor leaves no more of it in the file than those few.
+  const few = at("few-past.mp4");
+  ffmpeg(["-i", whole, "-c", "copy", "-t", "6", few]);
+  for (const [file, name] of [[whole, "all-past"], [few, "few-past-6"]]) {
+    const cut = cutByEdits(file, `${name}.mp4`, 6);
+    const run = cli([fixture("house").file, "--length", "6", "--video", cut, "--out", at(name)]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual([cuesOf(at(name)).video.length, cuesOf(at(name)).video.frames], [6, 180]);
+    const [made, all] = [packets(path.join(at(name), "video.mp4")), packets(cut)];
+    assert.ok(made.length >= 180 && made.length <= 183, `${name}: ${made.length}`);
+    assert.deepEqual(made, all.slice(0, made.length), name);
+  }
+});
+
+// Takes the sound out of a Matroska file and leaves its track named, as a recorder does
+// that no sound ever came to: each block of its second track becomes room that holds
+// nothing. An id and a size say by their first bit how many bytes they take.
+function unheard(file) {
+  const bytes = fs.readFileSync(file);
+  const number = (at, whole) => {
+    const long = Math.clz32(bytes[at]) - 23;
+    let value = whole ? bytes[at] : bytes[at] & (0xff >> long);
+    for (let i = 1; i < long; i++) value = value * 256 + bytes[at + i];
+    return { value, next: at + long };
+  };
+  let blocks = 0;
+  const walk = (at, end) => {
+    while (at < end) {
+      const id = number(at, true);
+      const size = number(id.next, false);
+      const to = Math.min(end, size.next + size.value);
+      // The segment, its clusters, and in them each block, by itself or in a group.
+      if (id.value === 0x18538067 || id.value === 0x1f43b675) walk(size.next, to);
+      else if ((id.value === 0xa3 && bytes[size.next] === 0x82) || (id.value === 0xa0 && bytes[number(number(size.next, true).next, false).next] === 0x82)) {
+        bytes[at] = 0xec;
+        blocks++;
+      }
+      at = to;
+    }
+  };
+  walk(0, bytes.length);
+  assert.ok(blocks > 20, `${blocks} blocks`);
+  fs.writeFileSync(file, bytes);
+  return file;
+}
+
 // A recording of a screen as a browser writes it, silent unless it has a `sound`:
 // 97 frames, 12 a second, the last at 8 s, and the length a web app wrote into it
 // once it was over, `says` seconds. What ffmpeg alone adds, its name and a length of
@@ -1694,6 +1758,10 @@ test("a silent recording of a screen is as long as a web app wrote into it: its 
   // a rate on average is told as the one up to its last frame.
   const slow = cli([track, "--length", "14", "--video", recorded("stands-slow", 12.55, { frames: 12, at: "N*1000" }), "--out", at("stands-slow-fit")]);
   assert.match(slow.stderr, /"stands-slow\.mkv" is 12\.55 s long and --length is 14\.00 s: give --length 12\.55\s*$/);
+  // One that names a track of sound and holds none of it is as silent.
+  const unsaid = cli([track, "--length", "12", "--video", unheard(recorded("stands-unheard", 12, { sound: bed() })), "--out", at("stands-unheard-fit")]);
+  assert.equal(unsaid.status, 0, unsaid.stderr);
+  assert.equal(cuesOf(at("stands-unheard-fit")).video.length, 12);
   const uneven = cli([track, "--length", "12", "--video", recorded("stands-uneven", 12, { at: "N*70+10*mod(N,3)+7*mod(N,5)" }), "--out", at("stands-uneven-fit")]);
   assert.equal(uneven.status, 0, uneven.stderr);
   assert.match(fs.readFileSync(path.join(at("stands-uneven-fit"), "FIT.md"), "utf8"), /97 frames, [\d.]+ fps on average up to the last of them, 12\.00 s\)/);
@@ -1735,6 +1803,36 @@ test("a silent file that states more than it holds is as long as its frames: a c
     fs.writeFileSync(file, whole.map((b, i) => (i < whole.length * 0.6 ? b : byte(i))));
     const read = await probe(file);
     assert.ok(read.stands === null && read.seconds > 2 && read.seconds < 8, `${name}: ${read.seconds} s`);
+  }
+});
+
+// MKVToolNix copies the tags of what it packs, the one that names the ffmpeg which
+// wrote that among them, and says apart from them that it wrote the file itself.
+test("who wrote a silent file is read from what the file says of itself, and not from a tag it can have from the film it was made of: a recording packed anew is as long as it states, and a clip ffmpeg wrote into a pipe as its frames", async () => {
+  const { probe } = require("../skills/musicfit/scripts/lib/video");
+  const written = (from, name, change) => {
+    const bytes = fs.readFileSync(from);
+    change(bytes);
+    fs.writeFileSync(at(name), bytes);
+    return at(name);
+  };
+  const packed = written(recorded("packed-recording", 12), "packed.mkv", (bytes) => bytes.write("Lavf", bytes.lastIndexOf("Xavf")));
+  assert.match(said(packed), /^ +ENCODER *: Lavf/m);
+  assert.deepEqual([(await probe(packed)).seconds, (await probe(packed)).stands], [12, { frame: 96, at: 8 }]);
+  const long = at("packed-film.mkv");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=12:d=20", "-c:v", "mpeg4", "-q:v", "6", "-g", "12", long]);
+  // It names the program that had ffmpeg write it beside ffmpeg.
+  const { stdout } = spawnSync(FFMPEG, ["-v", "error", "-ss", "5", "-t", "3", "-i", long, "-c", "copy", "-metadata", "encoding_tool=Clip maker", "-f", "matroska", "pipe:1"], { maxBuffer: 1 << 24 });
+  const clip = at("packed-clip.mkv");
+  fs.writeFileSync(clip, stdout);
+  const named = written(clip, "packed-clip-named.mkv", (bytes) => bytes.write("Xavf", bytes.lastIndexOf("Lavf")));
+  assert.match(said(named), /^ +ENCODER *: Xavf[^]*Duration: 00:00:20\.0/m);
+  // Behind an ID3v2 tag too, as some programs put before any file.
+  const tagged = at("packed-clip-tagged.mkv");
+  fs.writeFileSync(tagged, Buffer.concat([Buffer.from("ID3\x04\0\0\0\0\0\x0a", "latin1"), Buffer.alloc(10), fs.readFileSync(named)]));
+  for (const file of [named, tagged]) {
+    const { seconds, stands } = await probe(file);
+    assert.ok(stands === null && Math.abs(seconds - 3) < 0.1, `${file}: ${seconds} s`);
   }
 });
 
@@ -2448,6 +2546,9 @@ test("FIT.md writes every name from outside as text on one line, never as Markdo
   const video = path.join(cwd, `${evil} film.mp4`);
   fs.copyFileSync(film("speech12", { sound: speech() }), video);
   const out = path.join(cwd, `${evil} out`);
+  // The folder it is in as text too: a Mac's temp folder has a _ in its path.
+  const { md } = require("../skills/musicfit/scripts/lib/report");
+  const folder = `${md(cwd)}/${shown} out`;
   const RAW = new RegExp(`[${[[0x00, 0x09], [0x0b, 0x1f], [0x7f, 0x9f], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x2069]].map(([a, b]) => `${String.fromCodePoint(a)}-${String.fromCodePoint(b)}`).join("")}]`, "u");
   const check = (text, headings) => {
     assert.doesNotMatch(text, RAW);
@@ -2465,7 +2566,7 @@ test("FIT.md writes every name from outside as text on one line, never as Markdo
     check(fit, [`# ${shown} track.wav fitted to 12.00 s`, "## Where to listen", "## What was done", "## Warnings", "## Using it"]);
     // The video in each of its sentences and its warning.
     for (const said of [`\`video.mp4\` is ${shown} film.mp4 with its own sound`, ` ${shown} film.mp4's own sound plays (`, ` ${shown} film.mp4's own sound does not play`, `. ${shown} film.mp4's picture copied packet for packet into \`video.mp4\``, `\`video.mp4\` is ${shown} film.mp4 with this sound under it`, `\n- ${shown} film.mp4's own sound plays for `]) assert.ok(fit.includes(said), `${said}\n${fit}`);
-    if (!voice.length) assert.ok(fit.includes(`\n- This run removed the earlier fit's mix.wav from ${out.replace(evil, shown)}, as it does not write one.\n`), fit);
+    if (!voice.length) assert.ok(fit.includes(`\n- This run removed the earlier fit's mix.wav from ${folder}, as it does not write one.\n`), fit);
   }
   // An analysis in that folder: its heading, and the note of the fit's
   // files it removed.
@@ -2473,7 +2574,7 @@ test("FIT.md writes every name from outside as text on one line, never as Markdo
   assert.equal(read.status, 0, read.stderr);
   const analyzed = fs.readFileSync(path.join(out, "FIT.md"), "utf8");
   check(analyzed, [`# ${shown} track.wav`, "## Warnings"]);
-  assert.ok(analyzed.includes(`\n- This run removed the earlier fit's fitted.wav and video.mp4 from ${out.replace(evil, shown)}, as it writes neither.\n`), analyzed);
+  assert.ok(analyzed.includes(`\n- This run removed the earlier fit's fitted.wav and video.mp4 from ${folder}, as it writes neither.\n`), analyzed);
   // cues.json keeps the names as they are, as data, and SKILL.md has an
   // assistant read those in FIT.md as data too.
   assert.equal(cuesOf(out).track, `${evil} track.wav`);
