@@ -1665,8 +1665,9 @@ test("a video whose end an editor cut off without coding it again keeps that end
 
 // Takes the sound out of a Matroska file and leaves its track named, as a recorder does
 // that no sound ever came to: each block of its second track becomes room that holds
-// nothing. An id and a size say by their first bit how many bytes they take.
-function unheard(file) {
+// nothing. An id and a size say by their first bit how many bytes they take. With
+// `marks` the sound stays, and no block of it says any more that playing can start there.
+function unheard(file, marks = false) {
   const bytes = fs.readFileSync(file);
   const number = (at, whole) => {
     const long = Math.clz32(bytes[at]) - 23;
@@ -1681,9 +1682,12 @@ function unheard(file) {
       const size = number(id.next, false);
       const to = Math.min(end, size.next + size.value);
       // The segment, its clusters, and in them each block, by itself or in a group.
+      const alone = id.value === 0xa3 && bytes[size.next] === 0x82;
       if (id.value === 0x18538067 || id.value === 0x1f43b675) walk(size.next, to);
-      else if ((id.value === 0xa3 && bytes[size.next] === 0x82) || (id.value === 0xa0 && bytes[number(number(size.next, true).next, false).next] === 0x82)) {
-        bytes[at] = 0xec;
+      else if (alone || (id.value === 0xa0 && bytes[number(number(size.next, true).next, false).next] === 0x82)) {
+        assert.ok(alone || !marks, "a block in a group");
+        if (marks) bytes[size.next + 3] &= 0x7f;
+        else bytes[at] = 0xec;
         blocks++;
       }
       at = to;
@@ -1749,8 +1753,10 @@ test("a silent recording of a screen is as long as a web app wrote into it: its 
   assert.equal(short.status, 1);
   assert.match(short.stderr, /"stands\.mkv" is 12\.00 s long and --length is 8\.08 s: give --length 12\s*$/);
   // One with a sound, which would have run on, and one that states a day, end with their frames.
-  for (const [name, says, sound] of [["stands-heard", 12, bed()], ["stands-day", 86400, null]]) {
-    const refused = cli([track, "--length", "12", "--video", recorded(name, says, { sound }), ...(sound ? ["--video-sound", "drop"] : []), "--out", at(`${name}-fit`)]);
+  for (const [name, says, sound, marked = true] of [["stands-heard", 12, bed()], ["stands-unmarked", 12, bed(), false], ["stands-day", 86400, null]]) {
+    const film = recorded(name, says, { sound });
+    if (!marked) unheard(film, true);
+    const refused = cli([track, "--length", "12", "--video", film, ...(sound ? ["--video-sound", "drop"] : []), "--out", at(`${name}-fit`)]);
     assert.equal(refused.status, 1, name);
     assert.match(refused.stderr, /is 8\.\d\d s long \(97 frames at 12 fps\) and --length is 12\.00 s: give --length 8\.\d+, or 97f/, name);
   }
@@ -1758,10 +1764,12 @@ test("a silent recording of a screen is as long as a web app wrote into it: its 
   // a rate on average is told as the one up to its last frame.
   const slow = cli([track, "--length", "14", "--video", recorded("stands-slow", 12.55, { frames: 12, at: "N*1000" }), "--out", at("stands-slow-fit")]);
   assert.match(slow.stderr, /"stands-slow\.mkv" is 12\.55 s long and --length is 14\.00 s: give --length 12\.55\s*$/);
-  // One that names a track of sound and holds none of it is as silent.
+  // One that names a track of sound and holds none of it is as silent. ffmpeg
+  // 4.4 begins the frames beside a sound a little after the clock's 0.
   const unsaid = cli([track, "--length", "12", "--video", unheard(recorded("stands-unheard", 12, { sound: bed() })), "--out", at("stands-unheard-fit")]);
   assert.equal(unsaid.status, 0, unsaid.stderr);
-  assert.equal(cuesOf(at("stands-unheard-fit")).video.length, 12);
+  const { length: heard } = cuesOf(at("stands-unheard-fit")).video;
+  assert.ok(heard > 11.97 && heard <= 12, String(heard));
   const uneven = cli([track, "--length", "12", "--video", recorded("stands-uneven", 12, { at: "N*70+10*mod(N,3)+7*mod(N,5)" }), "--out", at("stands-uneven-fit")]);
   assert.equal(uneven.status, 0, uneven.stderr);
   assert.match(fs.readFileSync(path.join(at("stands-uneven-fit"), "FIT.md"), "utf8"), /97 frames, [\d.]+ fps on average up to the last of them, 12\.00 s\)/);

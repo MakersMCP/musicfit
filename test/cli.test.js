@@ -131,6 +131,8 @@ test("times in seconds, frames and minutes, and frame rates as decimals or fract
   assert.throws(() => parse(["song.mp3", "--length", "30", "--lufs", "0"]), /--lufs takes/);
   assert.throws(() => parse(["song.mp3", "--length"]), /--length needs a value/);
   assert.throws(() => parse(["song.mp3", "--length", "30", "--wat"]), /Unknown option/);
+  // By its name alone, as what follows can hold a password, and with one dash too.
+  assert.throws(() => parse(["song.mp3", "--length", "30", "-wat=//ada:word@files.example/x"]), { message: "Unknown option: -wat" });
   assert.equal(parse(["song.mp3", "--analyze"]).analyze, true);
 });
 
