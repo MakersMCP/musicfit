@@ -28,6 +28,8 @@ const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
 const kit = (argv, options = {}) => spawnSync(process.execPath, [CLI, ...argv], { cwd: dir, encoding: "utf8", timeout: 300000, ...options });
 const bytes = (text) => Buffer.byteLength(text);
 const posix = process.platform === "win32" ? "the paths here are POSIX paths" : false;
+// Some tests make folders whose paths are near Linux's bound of 4095 bytes.
+const long = process.platform === "darwin" ? "a path has at most 1023 bytes on macOS" : posix;
 
 // A path of exactly `size` bytes below `root`: folders of at most 250 bytes,
 // then a last name of `letter` (é takes 2 bytes, 🎵 4), filled to the byte
@@ -311,6 +313,33 @@ test("a disk is taken at its word: names of 256 to 765 bytes within 255 characte
   });
 });
 
+// Windows says of such a name only that nothing is there, and mkdir refused it
+// (EINVAL) once the run's work was done.
+test("on Windows an --out with a name that holds one of < > : \" | ? * or a control character, which Windows takes in none, is refused before any work, itself or a folder on the way not made yet, and one that ends in a dot or a blank, NUL and a file to read are not", () => {
+  const { files } = require("../skills/musicfit/scripts/lib/fit");
+  const { file } = fixture("house");
+  const said = (track, out) => {
+    try {
+      files(track, { out });
+      return undefined;
+    } catch (err) {
+      return err.message;
+    }
+  };
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  try {
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    for (const [sign, words] of [...[...'<>:"|?*'].map((sign) => [sign, `a ${sign}`]), ["\n", "a control character"], ["\x1f", "a control character"]]) {
+      for (const out of [`take ${sign} one`, path.join(dir, "made", `take ${sign}`, "fit")]) assert.equal(said(file, out), `Cannot write to ${cut(out)}: it holds a name with ${words} in it, which Windows takes in no name: give another --out`);
+    }
+    for (const out of ["fit", path.join(dir, "ends. ", "NUL"), "aux.txt", "a&b (1)%;'", "\u7f16\u66f2"]) assert.equal(said(file, out), undefined, out);
+    assert.equal(said("take: one.wav", "fit"), "Cannot read take: one.wav: no such file");
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+  if (process.platform !== "win32") assert.equal(said(file, "take: one?"), undefined);
+});
+
 test("on an NTFS disk, by ntfs-3g, runs from a folder named in 99 Japanese letters, 297 bytes, with a track, a --params-once file and an out folder of names of up to 765 bytes, given whole or from that folder, end well, as nothing there is past what the disk takes", { skip: ["mkntfs", "ntfs-3g", "fusermount"].some((tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status !== 0) && "mkntfs, ntfs-3g or fusermount is not on this system" }, (t) => {
   const image = path.join(dir, "paths-ntfs.img");
   const mount = path.join(dir, "paths-ntfs");
@@ -452,6 +481,7 @@ test("a --params-once file is left as it was, as the refusal says, where the fol
 `);
     for (const [object, flags] of [whole, relative]) from(object, flags, words, ["--require", stand]);
   }
+  if (long) return;
   // A folder of 4030 bytes to start in, and names given from it.
   const start = sized(root, 4030);
   fs.mkdirSync(start, { recursive: true });
@@ -538,7 +568,7 @@ test("a track, a voice or a video is held to a whole path of 4095 bytes: build t
   assert.equal(judged({ track: `${climbs}a`, length: "30" }), `The track's name is 4096 bytes, longer than any file's path: ${cut(`${climbs}a`)}`);
 });
 
-test("a real run in an out folder of 4042 bytes, there already or not, ends well and leaves no hidden folder; where the folder the run starts in makes an out folder's whole path, the folder named after the track or a relative track longer than the bounds, the run is refused before any work in musicfit's words and makes no folder", { skip: posix }, () => {
+test("a real run in an out folder of 4042 bytes, there already or not, ends well and leaves no hidden folder; where the folder the run starts in makes an out folder's whole path, the folder named after the track or a relative track longer than the bounds, the run is refused before any work in musicfit's words and makes no folder", { skip: long }, () => {
   const { file } = fixture("house");
   const root = path.join(dir, "edge");
   for (const [kind, there] of [["there", true], ["new", false]]) {

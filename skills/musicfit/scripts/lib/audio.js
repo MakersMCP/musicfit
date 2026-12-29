@@ -10,9 +10,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { getSystemErrorMap } = require("node:util");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { CHUNK, breathe } = require("./breathe");
-const { programPath, placesOf, isBare, wholePath } = require("./program");
+const { programPath, placesOf, isBare, wholePath, findProgram } = require("./program");
 const { damaged, boxes, inColor, plain, failure, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 const { tell } = require("./media");
 const { ofFile, keepGiven, changedGiven } = require("./given");
@@ -81,13 +81,14 @@ const notAsGiven = (file, why) => unusable(`Cannot read ${cut(file)}: ${why}`);
 
 // How every call opens a file of the user's: `format`, the format its own
 // first bytes tell now (see tell() in media.js), which refuses a file of no
-// kind musicfit reads, and `input`, ffmpeg's arguments for it: past the bytes
-// before it, as that format, by its full path. The run's own files are
-// opened by their names, from their own folder, as the MP4 they are.
+// kind musicfit reads, `skip`, how many bytes stand before it, and `input`,
+// ffmpeg's arguments for it: past those, as that format, by its full path. The
+// run's own files are opened by their names, from their own folder, as the MP4
+// they are.
 function opening(file) {
   asGiven(file);
   const { format, skip } = tell(file, where(file));
-  return { format, input: [...(skip ? ["-skip_initial_bytes", String(skip)] : []), "-f", format, "-i", where(file)] };
+  return { format, skip, input: [...(skip ? ["-skip_initial_bytes", String(skip)] : []), "-f", format, "-i", where(file)] };
 }
 
 // Whether a file the run looked at before any work is not there now, as
@@ -327,11 +328,13 @@ function version(file, limit) {
         said[name].push(chunk);
         size += chunk.length;
       });
+      // The program's own error says why (see call()).
+      child[name].on("error", () => {});
     }
     // A program that hands its output on to one that goes on running may
     // never close it, so the answer is not waited for past the limit.
     timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      kill(child);
       child.stdout.destroy();
       child.stderr.destroy();
       end({ late: true });
@@ -485,16 +488,17 @@ function reason(said, code, signal) {
 // as it writes an MP4's index or a WAV's sizes, it says "Error writing
 // trailer of <file>: No space left on device" and leaves a file no player
 // reads. A call that writes `file` and says so, in those words for that
-// file or in ffmpeg 7's for its output, has failed, whatever its exit
-// code. So has one that finds a file at that name, which no call writes over
-// (-n), as it is not the run's own: ffmpeg 8 says so and exits with 0. They are
-// read in its own lines alone, so a file's name or a word in it, as in what
-// ffmpeg says of a video it reads, is never taken for them. `file` is looked for
-// as ffmpeg prints it, with a ? for a control character in the name of its folder
-// and over two lines where that holds a line break.
+// file or in ffmpeg 7's for its output, whose address has no 0x on Windows,
+// has failed, whatever its exit code. So has one that finds a file at that
+// name, which no call writes over (-n), as it is not the run's own: ffmpeg 8
+// says so and exits with 0. They are read in its own lines alone, so a file's
+// name or a word in it, as in what ffmpeg says of a video it reads, is never
+// taken for them. `file` is looked for as ffmpeg prints it, with a ? for a
+// control character in the name of its folder and over two lines where that
+// holds a line break.
 function unfinished(said, file) {
   const own = `\n${ownLines(said, file, "\0")}`;
-  return own.includes("\nError writing trailer of \0: ") || own.includes("\nFile '\0' already exists. Exiting.") || /\n\[out#\d+\/\w+ @ 0x[0-9a-f]+\] Error writing trailer\b/.test(own);
+  return own.includes("\nError writing trailer of \0: ") || own.includes("\nFile '\0' already exists. Exiting.") || /\n\[out#\d+\/\w+ @ (?:0x)?[0-9a-f]+\] Error writing trailer\b/.test(own);
 }
 
 // The ffmpeg processes running now, so a run that is stopped stops them
@@ -503,16 +507,24 @@ const running = new Set();
 
 function stopChildren() {
   for (const child of running) {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // Gone already.
-    }
+    kill(child);
     // A program it started that holds its pipes open holds this process
     // no longer.
     for (const pipe of [child.stdin, child.stdout, child.stderr]) if (pipe) pipe.destroy();
   }
   running.clear();
+}
+
+// Ends a program, and on Windows all it started with it: the ffmpeg.exe that
+// Chocolatey puts on PATH starts the real one, which went on writing without
+// it. taskkill finds those by the one that started them, so it comes first.
+function kill(child) {
+  try {
+    const taskkill = process.platform === "win32" && child.pid && child.exitCode === null && child.signalCode === null && findProgram("taskkill");
+    if (!taskkill || spawnSync(taskkill, ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 5000, env: handedOn() }).status !== 0) child.kill("SIGKILL");
+  } catch {
+    // Gone already.
+  }
 }
 
 // Runs ffmpeg with `args`, and `input` on its stdin. `writes` is the file
@@ -532,6 +544,11 @@ async function run(args, input, options = {}) {
   }
 }
 
+// Windows starts no program in a folder whose whole path has more characters
+// than this, and says of it only that something is not there. A call that runs in
+// a folder runs in the run's hidden one or in its .tmp, whose paths are up to
+// 43 longer than the out folder's.
+const START_MOST = 258;
 function call(file, args, input, { writes = null, cwd } = {}) {
   return new Promise((resolve, reject) => {
     // The system short of something to start it with, the folder of the
@@ -541,6 +558,7 @@ function call(file, args, input, { writes = null, cwd } = {}) {
     const failed = (error) => {
       if (Object.hasOwn(SHORT, error.code)) reject(unusable(`musicfit could not start ffmpeg: ${SHORT[error.code]}.`));
       else if (cwd && !enterable(cwd)) reject(error);
+      else if (process.platform === "win32" && cwd && path.resolve(cwd).length > START_MOST) reject(unusable(`musicfit could not start ffmpeg: Windows starts no program in a folder whose whole path has more than ${START_MOST} characters, as the hidden folder this run works in has. Give an --out whose whole path has at most ${START_MOST - 43} characters.`));
       else reject(unusable(`musicfit could not start ffmpeg, ${file}, again: ${worded(error)}. Check that it is still there and may be run, and run musicfit again.`));
     };
     let child;
@@ -562,8 +580,13 @@ function call(file, args, input, { writes = null, cwd } = {}) {
     const err = [];
     child.stdout.on("data", (chunk) => out.push(chunk));
     child.stderr.on("data", (chunk) => err.push(chunk));
-    child.on("close", (code, signal) => {
-      running.delete(child);
+    // Of a program Windows does not start Node.js has an error for each pipe
+    // too, which ends the run where nobody listens. The one above says why.
+    for (const pipe of [child.stdout, child.stderr]) pipe.on("error", () => {});
+    child.on("close", (code, by) => {
+      // One that stopChildren() ended is not among those running any more, and
+      // taskkill leaves no signal.
+      const signal = running.delete(child) ? by : "SIGKILL";
       // What ffmpeg printed, as it did, which ownLines() reads, and without
       // its colors.
       const said = Buffer.concat(err).toString("utf8");

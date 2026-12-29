@@ -1260,6 +1260,10 @@ function pastDisk(target, room = 0) {
   // Whatever looks at the path next says where it leads.
   if (nowhere) return null;
   const names = target.slice(at.length).split(path.sep).filter(Boolean);
+  // Of a name with a sign Windows takes in none, lstat says only that nothing is
+  // there, and mkdir would refuse it once the run's work is done.
+  const odd = room && process.platform === "win32" ? /[<>:"|?*\x00-\x1f]/.exec(names.join("")) : null;
+  if (odd) return `it holds a name with ${odd[0] < " " ? "a control character" : `a ${odd[0]}`} in it, which Windows takes in no name`;
   const name = (room ? names : names.slice(0, 1)).find((each) => asked(`${at}${path.sep}${each}`) === "ENAMETOOLONG");
   return name === undefined ? null : `it holds a name of ${Buffer.byteLength(name)} bytes, ${cut(name)}, longer than its disk takes`;
 }

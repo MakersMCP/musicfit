@@ -223,9 +223,11 @@ const lowLimit = { skip: process.platform === "win32" ? "it takes sh to lower th
 
 // What a node with 256 file descriptors at most prints when it holds all
 // it may but one, too few for ffmpeg's pipes, and runs ffmpeg: first, or
-// once the start check has passed while they were free.
+// once the start check has passed while they were free. Its output is opened
+// before, which takes a Mac one more.
 function shortOfFiles(checkFirst) {
   const script = `
+    process.stdout;
     const fs = require("node:fs");
     const { ready, run } = require(${JSON.stringify(path.join(ROOT, "skills", "musicfit", "scripts", "lib", "audio"))});
     (${checkFirst} ? ready() : Promise.resolve()).then(() => {
@@ -427,6 +429,136 @@ test("on Windows an ffmpeg.cmd and an ffmpeg.bat on PATH, which Node.js starts o
     }
   }
   assert.ok(!fs.existsSync(ran), fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "");
+});
+
+test("an ffmpeg that says it could not finish the file it writes has failed, though it exits with 0, also in the words of its builds for Windows, which write the address before them with no 0x", posix, async () => {
+  const { run } = require("../skills/musicfit/scripts/lib/audio");
+  const real = process.env.FFMPEG_PATH ? path.resolve(process.env.FFMPEG_PATH) : spawnSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).stdout.trim();
+  const standIn = path.join(outDir("unfinished"), "ffmpeg");
+  fs.mkdirSync(path.dirname(standIn), { recursive: true });
+  fs.writeFileSync(standIn, `#!/bin/sh\n[ "$1" = -version ] && exec "${real}" "$@"\nfor arg do last=$arg; done\nprintf '[out#0/wav @ %s] Error writing trailer: No space left on device\\r\\n' "$last" >&2\n`, { mode: 0o755 });
+  const was = process.env.FFMPEG_PATH;
+  process.env.FFMPEG_PATH = standIn;
+  try {
+    for (const address of ["0x6326ca169a40", "000001c3ca50cc80"]) await assert.rejects(run([address], null, { writes: "fitted.wav" }), { message: 'ffmpeg: "Error writing trailer: No space left on device"' }, address);
+  } finally {
+    if (was === undefined) delete process.env.FFMPEG_PATH;
+    else process.env.FFMPEG_PATH = was;
+  }
+});
+
+// The ffmpeg.exe Chocolatey puts on PATH starts the real one, which went on
+// writing where the first alone was ended. Here both are the shell's, the second
+// writing a file, and a script plays taskkill, by which a program ends with an
+// exit code of 1 and no signal.
+test("on Windows an ffmpeg that only starts another is ended together with that one, as a run is stopped and where it gives no answer when asked its version, and itself where no taskkill is on PATH or that one ends nothing", posix, async () => {
+  const { ready, run, stopChildren } = require("../skills/musicfit/scripts/lib/audio");
+  const real = process.env.FFMPEG_PATH ? path.resolve(process.env.FFMPEG_PATH) : spawnSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).stdout.trim();
+  const folder = outDir("starts-another");
+  const asked = path.join(folder, "bin", "asked");
+  const failing = path.join(folder, "failing");
+  for (const at of [path.dirname(asked), failing]) fs.mkdirSync(at, { recursive: true });
+  const another = 'trap "exit 1" TERM\nwhile :; do echo; sleep 0.05; done >> "$0.wrote" &\necho "$$ $!" > "$0.pids"\nwait\n';
+  const [works, silent] = [["works", `[ "$1" = -version ] && exec "${real}" "$@"\n`], ["silent", ""]].map(([name, answers]) => {
+    const file = path.join(folder, `${name}.exe`);
+    fs.writeFileSync(file, `#!/bin/sh\n${answers}${another}`, { mode: 0o755 });
+    return file;
+  });
+  fs.writeFileSync(path.join(folder, "bin", "taskkill.exe"), `#!/bin/sh\necho "$*" >> "${asked}"\ncat "${folder}"/*.pids | grep "^$2 " | while read -r first second; do kill $first; kill -9 $second; done\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(failing, "taskkill.exe"), "#!/bin/sh\nexit 128\n", { mode: 0o755 });
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const size = (file) => fs.statSync(file, { throwIfNoEntry: false })?.size || 0;
+  const pids = (file) => fs.readFileSync(`${file}.pids`, "utf8").trim().split(" ").map(Number);
+  const stands = async (file) => {
+    await wait(300);
+    const was = size(`${file}.wrote`);
+    await wait(500);
+    assert.deepEqual([was > 0, size(`${file}.wrote`)], [true, was], path.basename(file));
+  };
+  const stopped = async (folders) => {
+    for (const end of ["wrote", "pids"]) fs.rmSync(`${works}.${end}`, { force: true });
+    process.env.PATH = [...folders, PATH].join(path.delimiter);
+    const call = assert.rejects(run(["-i", "a.wav"], null), (err) => (err.stopped ? true : assert.fail(err)));
+    for (let n = 0; n < 1500 && !(size(`${works}.wrote`) && size(`${works}.pids`)); n++) await wait(20);
+    stopChildren();
+    const goesOn = new Promise((resolve) => setTimeout(resolve, 30000, "it goes on").unref());
+    assert.equal(await Promise.race([call, goesOn]), undefined);
+  };
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const { FFMPEG_PATH, PATH } = process.env;
+  try {
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    process.env.FFMPEG_PATH = works;
+    for (const folders of [[], [failing]]) {
+      await stopped(folders);
+      const [first, second] = pids(works);
+      assert.throws(() => process.kill(first, 0), { code: "ESRCH" });
+      process.kill(second, "SIGKILL");
+    }
+    await stopped([path.dirname(asked)]);
+    await stands(works);
+    process.env.FFMPEG_PATH = silent;
+    await assert.rejects(ready(2000), /it gave no answer in 2 s when asked its version/);
+    await stands(silent);
+    assert.equal(fs.readFileSync(asked, "utf8"), [works, silent].map((file) => `/pid ${pids(file)[0]} /T /F\n`).join(""));
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    for (const [name, value] of Object.entries({ FFMPEG_PATH, PATH })) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    for (const pid of [works, silent].filter((file) => fs.existsSync(`${file}.pids`)).flatMap(pids)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Ended, as it should.
+      }
+    }
+  }
+});
+
+// Of a program it cannot start Windows says that something is not there, and
+// Node.js then has an error of each pipe too: nobody listened to those, and they
+// ended the run in Node.js's words. Off Windows a stand-in answers so.
+test("on Windows a call in a folder whose whole path is longer than any it starts a program in says so, and how short an --out has to be, and an ffmpeg it cannot start at all ends the run in the kit's words too", () => {
+  const folder = outDir("start-folder");
+  const [deep, out] = [[..."123456"].map((n) => n.repeat(50)), ["out"]].map((names) => path.join(folder, ...names));
+  for (const at of [deep, out]) fs.mkdirSync(at, { recursive: true });
+  const windows = path.join(folder, "windows.js");
+  fs.writeFileSync(windows, `const child_process = require("node:child_process");
+const { PassThrough } = require("node:stream");
+const { spawn } = child_process;
+Object.defineProperty(process, "platform", { ...Object.getOwnPropertyDescriptor(process, "platform"), value: "win32" });
+const failed = (code, syscall) => Object.assign(new Error(syscall + " " + code), { code, syscall });
+child_process.spawn = (file, args, options) => {
+  if (!process.env.NEVER && (options.cwd || "").length < 259) return spawn(file, args, options);
+  const child = Object.assign(new (require("node:events"))(), { stdin: null, stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, kill: () => false });
+  process.nextTick(() => {
+    child.emit("error", failed("ENOENT", "spawn " + file));
+    for (const pipe of [child.stdout, child.stderr]) pipe.destroy(failed("ENOTCONN", "read"));
+  });
+  return child;
+};
+`);
+  const env = { ...process.env };
+  if (!posix.skip) {
+    env.FFMPEG_PATH = path.join(folder, "ffmpeg.exe");
+    const real = process.env.FFMPEG_PATH ? path.resolve(process.env.FFMPEG_PATH) : spawnSync("sh", ["-c", "command -v ffmpeg"], { encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(env.FFMPEG_PATH, `#!/bin/sh\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  }
+  const said = (args, more) => {
+    const script = `require(${JSON.stringify(path.join(ROOT, "skills/musicfit/scripts/lib/audio"))}).run(["-version"], null, { cwd: ${JSON.stringify(deep)} }).then(() => console.log("ran"), (err) => console.log(err.unstarted, err.message));`;
+    const r = spawnSync(process.execPath, [...args, "-e", script], { encoding: "utf8", env: { ...env, ...more } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  assert.equal(said(posix.skip ? [] : ["--require", windows]), "true musicfit could not start ffmpeg: Windows starts no program in a folder whose whole path has more than 258 characters, as the hidden folder this run works in has. Give an --out whose whole path has at most 215 characters.\n");
+  assert.match(said(["--require", windows], { NEVER: "1" }), /^true musicfit needs ffmpeg, and .* did not run as ffmpeg: the system could not start it\b/);
+  // An out folder that long leaves room for the hidden one in it and its .tmp.
+  const run = require("../skills/musicfit/scripts/lib/out").begin(out);
+  const [hidden] = fs.readdirSync(out);
+  run.abort();
+  assert.ok(`/${hidden}/.tmp`.length + 10 - String(process.pid).length <= 258 - 215, hidden);
 });
 
 test("a call in a folder that is not there is not taken for an ffmpeg that cannot start", async () => {

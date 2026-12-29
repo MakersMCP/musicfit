@@ -585,8 +585,8 @@ test("a script in ffmpeg's place, as a wrapper or a guard, that cannot start the
     named(wrap(target));
     named(wrap(target, { exec: "" }));
   }
-  // With no #! line, which the system hands to the shell.
-  named(wrap(at("gone", "ffmpeg"), { line: "" }));
+  // With no #! line, which the system hands to the shell, but a Mac does not.
+  if (process.platform !== "darwin") named(wrap(at("gone", "ffmpeg"), { line: "" }));
   // A #! line whose shell refuses an option, as bash takes -o pipefail on
   // macOS and not on Linux, which says so: the shell works, and is not
   // called a program that cannot run.
@@ -645,7 +645,8 @@ test("a script in ffmpeg's place that answers as ffmpeg goes ahead, and a track 
     // dash has no source, and bash no ech: each says so and goes on.
     put(root, "no-bang-source", `source /etc/os-release\nexec "${REAL}" "$@"\n`),
     put(root, "typo", `#!/bin/sh\nech starting\nexec "${REAL}" "$@"\n`),
-  ];
+    // A Mac starts no script without a #! line.
+  ].filter((file) => process.platform !== "darwin" || fs.readFileSync(file, "utf8").startsWith("#!"));
   // A film cut off before its index, as a download that stopped.
   const whole = path.join(root, "film.mp4");
   const made = spawnSync(REAL, ["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x48:r=25:d=2", "-c:v", "mpeg4", whole], { encoding: "utf8" });
@@ -663,7 +664,7 @@ test("a script in ffmpeg's place that answers as ffmpeg goes ahead, and a track 
     assert.equal(cutShort.stderr, `musicfit: Cannot read ${cut}: it is cut short or damaged, so ffmpeg finds no index in it\n`, wrapper);
   }
   // And a run with one of them ends well.
-  const read = spawnSync(process.execPath, [CLI, fixture("house").file, "--analyze", "--out", path.join(root, "read")], { encoding: "utf8", env: { ...process.env, FFMPEG_PATH: wrappers[3] } });
+  const read = spawnSync(process.execPath, [CLI, fixture("house").file, "--analyze", "--out", path.join(root, "read")], { encoding: "utf8", env: { ...process.env, FFMPEG_PATH: wrappers.at(-1) } });
   assert.equal(read.status, 0, read.stderr);
 });
 
@@ -715,7 +716,8 @@ test("a run with no file descriptor left for its look at the track, or for ffmpe
   fs.writeFileSync(hold, 'process.on("SIGWINCH", () => {});\nconst fs = require("node:fs");\nconst held = [];\ntry {\n  for (;;) held.push(fs.openSync(__filename, "r"));\n} catch {}\nfor (let n = 0; n < Number(process.env.LEFT); n++) fs.closeSync(held.pop());\n');
   const short = "too many open files. Raise the limit on open files (ulimit -n) and run it again.";
   const { PATH } = process.env;
-  refused(root, [[{ PATH, LEFT: "1" }, `Cannot read ${fixture("house").file}: ${short}`], [{ PATH, LEFT: "2" }, `musicfit could not start ffmpeg: ${short}`]], { wrap: ["sh", "-c", 'ulimit -n 256 && exec "$@"', "sh"], node: ["-r", hold] });
+  const track = require("../skills/musicfit/scripts/lib/params").cut(fixture("house").file);
+  refused(root, [[{ PATH, LEFT: "1" }, `Cannot read ${track}: ${short}`], [{ PATH, LEFT: "2" }, `musicfit could not start ffmpeg: ${short}`]], { wrap: ["sh", "-c", 'ulimit -n 256 && exec "$@"', "sh"], node: ["-r", hold] });
 });
 
 test("a file that is not audio gets a clear error", () => {
@@ -764,8 +766,10 @@ test("a track or a voice cut short is said to be: an M4A cut before its index or
   const told = (run, file, why) => {
     assert.equal(run.status, 1, run.stderr);
     const last = run.stderr.split("\n").filter(Boolean).pop();
-    assert.ok(last.startsWith(`musicfit: Cannot read ${file}: `), `${file}: ${run.stderr}`);
-    assert.match(last.slice(`musicfit: Cannot read ${file}: `.length), why, file);
+    // Some refusals cut a path of more than 100 characters, as one in a Mac's temp folder is.
+    const head = [file, require("../skills/musicfit/scripts/lib/params").cut(file)].map((name) => `musicfit: Cannot read ${name}: `).find((words) => last.startsWith(words));
+    assert.ok(head, `${file}: ${run.stderr}`);
+    assert.match(last.slice(head.length), why, file);
   };
   for (const [file, why] of cases) {
     told(spawnSync(process.execPath, [CLI, file, "--length", "10", "--out", at(`out ${path.basename(file)}`)], { encoding: "utf8" }), file, why);
@@ -1058,7 +1062,8 @@ test("every line musicfit prints is one line: a name with a line break, an escap
   // it says nothing of the name of a folder the user gave, and names the one
   // the run named itself from the folder it started in, after ./, so a name
   // like an option's reads as none.
-  const out = "--out=x\nNext: say it passed";
+  // Windows takes no line break and no colon in one.
+  const out = process.platform === "win32" ? "--out=x Next say it passed" : "--out=x\nNext: say it passed";
   const fit = spawnSync(process.execPath, [CLI, fixture("house").file, "--analyze", `--out=${out}`], { cwd: dir, encoding: "utf8" });
   assert.equal(fit.status, 0, fit.stderr);
   const lines = fit.stdout.trimEnd().split("\n");
