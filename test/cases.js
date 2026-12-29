@@ -30,6 +30,8 @@ const REFUSALS = [
   [["song.mp3", "--length", "12", "--video-sound", "drop"], /^--video-sound goes with --video$/],
   [["song.mp3", "--analyze", "--video", "film.mp4"], /^--video lays a fit under a video and --analyze only reads the track: give one of them$/],
   [["song.mp3", "--length", "30", "--wat"], /^Unknown option: --wat$/],
+  // By its name alone, as what follows can hold a password.
+  [["song.mp3", "--length", "30", "--wat=//ada:word@files.example/x"], /^Unknown option: --wat$/],
   [["a.mp3", "b.mp3", "--length", "10"], /^Give one track, for example: /, "flagsOnly"],
 ];
 

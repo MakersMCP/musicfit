@@ -198,7 +198,7 @@ function readArgv(argv) {
       if (value === undefined || value === "" || (name === arg && /^--[a-z]/.test(value))) throw new Error(`${name} needs a value`);
       r.raw.set(name.slice(2), value);
       r.given.push(name);
-    } else if (arg.startsWith("-") && arg.length > 1 && !/^-\d/.test(arg)) throw new Error(`Unknown option: ${cut(arg)}`);
+    } else if (arg.startsWith("-") && arg.length > 1 && !/^-\d/.test(arg)) throw new Error(`Unknown option: ${cut(name)}`);
     else r.inputs.push(arg);
   }
   return r;
