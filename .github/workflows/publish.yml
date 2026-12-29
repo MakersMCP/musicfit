@@ -33,9 +33,16 @@ jobs:
 
       # It takes half a minute, and took 18 in a run that ended well, where
       # Ubuntu's servers gave 63 kB a second.
+      # Where it crawls, the download is begun again after four minutes, as a new
+      # connection is mostly a quick one, and goes on from what is there; the third
+      # may take what is left of the step's time.
       - name: Install ffmpeg
         timeout-minutes: 30
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg && ffmpeg -version | head -1
+        run: |
+          sudo apt-get update
+          for i in 1 2; do sudo timeout 240 apt-get install -y --no-install-recommends --download-only ffmpeg && break; done
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
 
       - name: Test
         run: npm test
