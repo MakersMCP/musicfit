@@ -12,7 +12,7 @@ const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 const { decode, measure, measureFile } = require("../skills/musicfit/scripts/lib/audio");
 const { READS } = require("../skills/musicfit/scripts/lib/media");
-const { encodeAac } = require("../skills/musicfit/scripts/lib/video");
+const { encodeAac, probe } = require("../skills/musicfit/scripts/lib/video");
 const { random, voice, writeWav } = require("./synth");
 const { fixture, dir } = require("./helpers");
 
@@ -1661,6 +1661,33 @@ test("a video whose end an editor cut off without coding it again keeps that end
     assert.ok(made.length >= 180 && made.length <= 183, `${name}: ${made.length}`);
     assert.deepEqual(made, all.slice(0, made.length), name);
   }
+});
+
+test("a recording whose last picture is stored ahead of one shown before it ends with it, and so does the picture of video.mp4", async () => {
+  // As ffmpeg writes one it left the repeated pictures out of: the last comes at 11.96 s,
+  // and beside it stand the 2.8 s until the next one stored is decoded. ffmpeg 4.4 takes
+  // 0.4 s for any of them.
+  const late = at("last-ahead.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-vf", "select='eq(n,0)+eq(n,20)+eq(n,50)+eq(n,120)+eq(n,299)'", FPS_MODE, "vfr", "-c:v", "libx264", "-bf", "1", "-x264-params", "b-adapt=0", "-pix_fmt", "yuv420p", late]);
+  const { seconds, frames } = await probe(late);
+  assert.ok(frames === 5 && seconds > 11.999 && seconds < 12.38, `${frames} frames, ${seconds} s`);
+  const run = cli([fixture("house").file, "--length", String(seconds), "--video", late, "--out", at("last-ahead")]);
+  assert.equal(run.status, 0, run.stderr);
+  const made = fs.readFileSync(path.join(at("last-ahead"), "video.mp4"));
+  const says = made.readUInt32BE(made.indexOf("elst") + 12) / made.readUInt32BE(made.indexOf("mvhd") + 16);
+  assert.ok(Math.abs(says - seconds) < 0.03, `${says} of ${seconds}`);
+  assert.deepEqual(packets(path.join(at("last-ahead"), "video.mp4")), packets(late));
+  // One whose file says that its last picture stands for two seconds is that long.
+  const on = at("last-on.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-vf", "select='eq(n,0)+eq(n,20)+eq(n,50)+eq(n,120)+eq(n,299)'", FPS_MODE, "vfr", "-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p", on]);
+  const bytes = fs.readFileSync(on);
+  const [film, track, steps] = ["mvhd", "mdhd", "stts"].map((name) => bytes.indexOf(name));
+  const [second, tick] = [film, track].map((place) => bytes.readUInt32BE(place + 16));
+  bytes.writeUInt32BE(2 * tick, steps + 8 + 8 * bytes.readUInt32BE(steps + 8));
+  bytes.writeUInt32BE(Math.round(13.96 * tick), track + 20);
+  for (const place of [film + 20, bytes.indexOf("tkhd") + 24, bytes.indexOf("elst") + 12]) bytes.writeUInt32BE(Math.round(13.96 * second), place);
+  fs.writeFileSync(on, bytes);
+  assert.equal((await probe(on)).seconds.toFixed(2), "13.96");
 });
 
 // Takes the sound out of a Matroska file and leaves its track named, as a recorder does

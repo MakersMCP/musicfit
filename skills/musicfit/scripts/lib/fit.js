@@ -522,7 +522,7 @@ async function make(track, options, run, video, writes) {
     if (places) await cameOut(places, under, music);
     const { at: m4a, m: level } = await aac(under, (round) => run.scratch(`sound.m4a.${round}.m4a`), options.lufs, { limit: limited });
     under = null;
-    await mux(options.video, m4a, run.file("video.mp4"), { picture: picture.picture, comment: mark(version), start: picture.start, stands: picture.stands, seconds: picture.seconds, past: picture.past });
+    await mux(options.video, m4a, run.file("video.mp4"), { picture: picture.picture, comment: mark(version), start: picture.start, stands: picture.stands, over: picture.over, seconds: picture.seconds, past: picture.past });
     laid = { ...picture, sound: video.sound, same: video.same, duck: depth, over: places ? KEEP_OVER : null, spans: video.spans, places, loudness: level };
     // The places keep could not set KEEP_OVER dB over the music, said as
     // they came out.

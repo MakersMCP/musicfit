@@ -268,11 +268,20 @@ async function probe(file) {
   const durations = packets.map((p) => p.duration).filter((d) => d > 0);
   const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
   const step = gaps.length ? middle(gaps) : durations.length ? middle(durations) : 0;
+  // An MP4 or a MOV says of a packet how long it is until the next one is
+  // decoded. That is how long its picture is shown only where they are stored
+  // in the order they are shown in: of a recording that ffmpeg left the
+  // repeated frames out of, the last picture can be followed by one shown
+  // before it, and seconds stand beside it that are no time of its own. The
+  // file's last packet alone has its own length there, and no picture stands
+  // longer after the last one comes.
+  const own = format === "mov" && packets.length ? packets[packets.length - 1].duration : 0;
   let first = Infinity;
   let last = -Infinity;
   for (const p of packets) {
     first = Math.min(first, p.at);
-    last = Math.max(last, p.at + (p.duration > 0 ? p.duration : step));
+    const stands = own > 0 ? Math.min(p.duration, own) : p.duration;
+    last = Math.max(last, p.at + (stands > 0 ? stands : step));
   }
   // Where the picture starts on the video's timeline, and how long it is
   // from its first frame.
@@ -347,6 +356,8 @@ async function probe(file) {
     // file's length alone says how long that one stands, else null.
     stands: stands ? { frame: frames - 1, at: (times[times.length - 1] - first) * unit } : null,
     start,
+    // Whether a packet says that its picture stands well past that end (see `own`).
+    over: packets.some((p) => (p.at + p.duration - last) * unit > 0.05),
     // When each picture is decoded, from the first one shown, that the file
     // holds past the end an editor cut the video to, and hides.
     past: hidden.filter(({ at, dts }) => at > times[times.length - 1] && dts > -1e15).map(({ dts }) => (dts - first) * unit),
@@ -499,16 +510,20 @@ async function encodeAac(samples, file) {
 // decoding time in the place of the time it is shown at. ffmpeg 4.4's setts sets
 // no length: the picture then ends before the sound, and Chrome holds its last
 // frame until the sound is over.
+// A packet whose own length goes `over` the video's end (see probe()) is given
+// the time to that end the same way, as the file would say that its picture
+// stands there for seconds after the sound.
 // An editor can cut a video to its end without coding it again: the file still
 // holds the pictures `past` that end, and hides them. ffmpeg copies all of them,
 // and before its version 9 they were shown again, so the copy ends where the
 // video does, and its sound. The few that its last pictures are decoded from
 // come along.
-async function mux(file, sound, out, { picture, comment, start, stands = null, seconds, past = [] }) {
+async function mux(file, sound, out, { picture, comment, start, stands = null, over = false, seconds, past = [] }) {
   const tag = picture === "hevc" ? ["-tag:v", "hvc1"] : [];
   const cut = past.some((at) => at >= seconds) ? ["-t", seconds.toFixed(6)] : [];
   const copy = (more) => run(["-v", "error", "-copyts", "-itsoffset", (-start).toFixed(6), ...opening(file).input, "-f", "mov", "-i", path.basename(sound), "-map", "0:V:0", "-map", "1:a:0", "-c", "copy", ...more, ...cut, ...tag, "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-metadata", `comment=${comment}`, "-movflags", "+faststart", "-n", where(out)], null, { writes: where(out), cwd: path.dirname(sound) });
-  const holds = stands && ["-bsf:v", `setts=pts=PTS:dts=DTS:duration='if(eq(N,${stands.frame}),${seconds}/TB-PTS,DURATION)'`];
+  const which = stands ? `eq(N,${stands.frame})` : over ? `lt(PTS*TB,${seconds})*gt((PTS+DURATION)*TB,${seconds})` : "";
+  const holds = which && ["-bsf:v", `setts=pts=PTS:dts=DTS:duration='if(${which},${seconds}/TB-PTS,DURATION)'`];
   const held = holds && (await copy(holds).then(() => true, (err) => {
     if (err.stopped || err.unstarted) throw err;
     fs.rmSync(where(out), { force: true });
