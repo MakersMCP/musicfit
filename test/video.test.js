@@ -2663,6 +2663,29 @@ test("an MPEG-TS whose sound starts before its picture keeps that sound where it
   assert.ok(Math.abs(c.video.spans[0].from - 1.5) < 0.12, JSON.stringify(c.video.spans));
 });
 
+test("a video's own sound of 44.1 or 32 kHz stays on its picture where that starts late, as in an MPEG-TS", async () => {
+  const { probe } = require("../skills/musicfit/scripts/lib/video");
+  // Each one's sound begins half a second before its picture, and its picture well
+  // after 0. The one of 48 kHz comes first, and the others are held against it.
+  let right = null;
+  for (const rate of [48000, 44100, 32000]) {
+    const ts = at(`rate-${rate}.ts`);
+    ffmpeg(["-itsoffset", "0.5", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=11", "-i", effects(), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "mpeg4", "-q:v", "6", "-ar", String(rate), "-c:a", "mp2", "-b:a", "160k", ts]);
+    const { start } = await probe(ts);
+    assert.ok(start > 1.5, `the picture starts at ${start} s`);
+    const own = mono(await decode(ts, { from: start }));
+    right = right || own;
+    // The burst at 8 s of the sound.
+    const off = lag(right, own, 7.3, 8.1);
+    assert.ok(Math.abs(off) <= 0.006 * RATE, `${rate} Hz: ${off} samples off`);
+    const out = at(`rate-${rate}-fit`);
+    const run = cli([fixture("house").file, "--length", "11", "--video", ts, "--video-sound", "keep", "--out", out]);
+    assert.equal(run.status, 0, run.stderr);
+    const { spans } = cuesOf(out).video;
+    assert.ok(Math.abs(spans[0].from - 1.5) < 0.05, `${rate} Hz: ${JSON.stringify(spans)}`);
+  }
+});
+
 test("a video cut without encoding again, whose first shown frame needs frames from before the cut, is read from that frame, and video.mp4 shows it at 0", async () => {
   const { probe } = require("../skills/musicfit/scripts/lib/video");
   const whole = film("gop16", { seconds: 16, codec: ["-c:v", "mpeg4", "-q:v", "6", "-g", "50", "-bf", "2"] });
