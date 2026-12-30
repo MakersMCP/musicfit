@@ -123,7 +123,7 @@ function matched(expected, found, within) {
 
 // The options that take the word after them, and the switches, as the
 // kit's table has them.
-const VALUED = new Set(["--length", "--hit", "--drop", "--fps", "--voice", "--duck", "--video", "--video-sound", "--lufs", "--end", "--fade", "--bpm", "--meter", "--out"]);
+const VALUED = new Set(["--length", "--hit", "--drop", "--fps", "--voice", "--duck", "--video", "--video-sound", "--sound-tracks", "--lufs", "--end", "--fade", "--bpm", "--meter", "--out"]);
 const SWITCHES = new Set(["--analyze", "--json"]);
 
 // The parameters a command line gives, as the one JSON object --params

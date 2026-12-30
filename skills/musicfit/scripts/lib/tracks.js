@@ -1,0 +1,220 @@
+"use strict";
+
+// The sound tracks of a video that has several: which of them a player gives
+// together, how ffmpeg reads those as one, and how a report names them. A
+// recorder can keep the computer's own sound and the microphone apart, as two
+// tracks of one file, and whoever takes the first alone loses the voice.
+//
+// This file is the same in every kit that has it.
+
+const fs = require("node:fs");
+
+// An index is walked box by box, by their heads alone. One of a film of hours
+// has a few hundred of them here; a file made to have more is not read on.
+const BOXES_MOST = 20_000;
+// And as many rows of a track's times: one is enough for most, and a recorder whose
+// clock wavers writes one for nearly every fiftieth of a second.
+const ROWS_MOST = 2_000_000;
+
+// What the index of an MP4 or a MOV, open as `fd`, says of each of its sound
+// tracks, in its order: whether the track is on (the first flag of its tkhd),
+// the group of those that stand for one another, of which a player plays one
+// (its alternate_group, 0 for none), how many seconds it `lasts`, and its longest
+// `pause`, for how many of them one piece of its sound stands before the next at
+// most (its stts), both null where the index does not hold all the times, as that of
+// a file written in fragments. ffprobe tells the first alone. Null for a file whose
+// index says no such thing.
+function statedSound(fd) {
+  const size = fs.fstatSync(fd).size;
+  const read = (at, length) => {
+    const bytes = Buffer.alloc(length);
+    return at >= 0 && fs.readSync(fd, bytes, 0, length, at) === length ? bytes : null;
+  };
+  let left = BOXES_MOST;
+  // The boxes from one place to another: [name, where what it holds begins,
+  // where it ends].
+  const boxes = function* (from, to) {
+    for (let at = from; at + 8 <= to; ) {
+      const head = left-- > 0 ? read(at, 8) : null;
+      if (!head) return;
+      let length = head.readUInt32BE(0);
+      let body = at + 8;
+      if (length === 1) {
+        const long = read(at + 8, 8);
+        length = long ? Number(long.readBigUInt64BE(0)) : 0;
+        body += 8;
+      } else if (length === 0) length = to - at;
+      if (length < body - at) return;
+      yield [head.toString("latin1", 4), body, Math.min(to, at + length)];
+      at += length;
+    }
+  };
+  const inside = (name, [, from, to]) => {
+    for (const box of boxes(from, to)) if (box[0] === name) return box;
+    return null;
+  };
+  const unsaid = { pause: null, lasts: null };
+  const timesOf = (media) => {
+    const clock = inside("mdhd", media);
+    const version = clock && read(clock[1], 1);
+    const scale = version && read(clock[1] + (version[0] === 1 ? 20 : 12), 4);
+    const times = ["minf", "stbl", "stts"].reduce((box, name) => box && inside(name, box), media);
+    const rows = times && read(times[1] + 4, 4);
+    if (!rows || !scale || !scale.readUInt32BE(0)) return unsaid;
+    // Each row is how many pieces and how long one stands.
+    const end = Math.min(times[2], times[1] + 8 + 8 * Math.min(rows.readUInt32BE(0), ROWS_MOST));
+    let [most, all] = [0, 0];
+    for (let at = times[1] + 8; at + 8 <= end; ) {
+      const bytes = read(at, Math.min(65_536, end - at));
+      if (!bytes) break;
+      for (let row = 0; row + 8 <= bytes.length; row += 8) {
+        const [many, stands] = [bytes.readUInt32BE(row), bytes.readUInt32BE(row + 4)];
+        if (many) most = Math.max(most, stands);
+        all += many * stands;
+      }
+      at += bytes.length;
+    }
+    return all ? { pause: most / scale.readUInt32BE(0), lasts: all / scale.readUInt32BE(0) } : unsaid;
+  };
+  const moov = inside("moov", ["", 0, size]);
+  if (!moov) return null;
+  // That more of the file is in fragments, a part of the times of each.
+  const parts = inside("mvex", moov);
+  const tracks = [];
+  for (const trak of boxes(moov[1], moov[2])) {
+    if (trak[0] !== "trak") continue;
+    const media = inside("mdia", trak);
+    const handler = media && inside("hdlr", media);
+    const kind = handler && read(handler[1] + 8, 4);
+    if (!kind || kind.toString("latin1") !== "soun") continue;
+    const header = inside("tkhd", trak);
+    const head = header && read(header[1], 4);
+    // The times before it take 20 bytes, or 32 where they are the long ones.
+    const group = head && read(header[1] + 4 + (head[0] === 1 ? 32 : 20) + 8 + 2, 2);
+    if (!group) return null;
+    tracks.push({ on: (head[3] & 1) === 1, group: group.readInt16BE(0), ...(parts ? unsaid : timesOf(media)) });
+  }
+  return tracks.length ? tracks : null;
+}
+
+// Whether this ffmpeg reads a track: it names the form it is in, and was not seen to
+// have no decoder for it (`undecoded`). An iPhone writes its spatial sound so, beside
+// the same sound in stereo: ffmpeg up to 8 has no name for that form, and ffmpeg 9 has
+// one and no decoder, as none has for MPEG-H.
+const readable = ({ codec, undecoded = false }) => Boolean(codec) && !/^(none|unknown)$/.test(codec) && !undecoded;
+
+// Whether that is left open by ffprobe, which says how the samples of a track come
+// (`samples`, null where it does not) of one it decodes. It does not say it either of
+// some it decodes whose sound begins far into the file, as DTS, so ffmpeg itself is
+// asked for the first sound of such a track, and noDecoder() reads what it says.
+const unsure = ({ codec, samples, channels }) => readable({ codec }) && samples === null && channels > 0;
+const noDecoder = (said) => /\bno decoder found for: |^Decoder \(codec \S+\) not found for /m.test(said);
+
+// Which of a video's sound tracks are heard as it plays, as their places in
+// `tracks`, rising: every one that is on, but of those that stand for one another
+// the first alone, and where none is on, the first. `tracks` are what ffprobe
+// names, in its order, each with its `codec`, and `stated` what the file's own
+// index says of them (statedSound()), or null. A file that says nothing, or not
+// of as many, is taken as most players take it: by its first track.
+function heardOf(tracks, stated = null) {
+  const can = tracks.map((track, at) => ({ at, ok: readable(track), ...(stated && stated.length === tracks.length ? stated[at] : { on: at === 0, group: 0 }) })).filter((track) => track.ok);
+  if (!can.length) return tracks.length ? [0] : [];
+  const on = can.filter((track) => track.on);
+  if (!on.length) return [can[0].at];
+  const groups = new Set();
+  return on.filter(({ group }) => group === 0 || (!groups.has(group) && groups.add(group))).map(({ at }) => at);
+}
+
+// A track on the two sides it is heard on, in floats: one channel goes to both by
+// pan, as a plain change of the layout takes 3 dB from it.
+const onTwoSides = ({ channels }) => `${channels === 1 ? "pan=stereo|c0=c0|c1=c0," : ""}aformat=sample_fmts=fltp:channel_layouts=stereo`;
+
+// What stands before a meter of one track, so that a click alone is not taken for
+// silence. ffmpeg's reads four tenths of a second at a time, says nothing of a sound
+// shorter than that, and leaves out what is left behind the last whole tenth. So silence
+// comes behind each: up to half a second, and a tenth more.
+const TO_METER = "apad=whole_dur=0.5,apad=pad_dur=0.1";
+
+// The graph that reads the tracks as one, each from `[<input>:<index>]` of the
+// file, to the label `out`: from the second `start` of the file's own clock on,
+// which is the sound's 0, and `seconds` long. Each is silent where it has nothing,
+// in two channels and at its own level. They are added as they are, so the sum can
+// go over full scale: it is in floats, and what comes after it sets its level.
+//
+// `inputs` are the numbers of the inputs the file is opened as for each track, all
+// 0 where it is opened once. From one input ffmpeg holds what it reads of the other
+// tracks, and of a picture beside them, until one that begins late or pauses goes
+// on: 2.3 GB for a voice that begins 28 minutes in, which an input each makes 0.9.
+//
+// A track is cut at the end before its gaps are filled, as a time that jumps
+// hours on, as in a damaged file, had ffmpeg fill those hours with silence and
+// hold it. And its clock is set to 0 before that, as aresample counts its
+// first_pts at the rate of what it is given and not at the one it gives.
+//
+// The adding is amerge's and pan's, two tracks at a time, as pan takes 64 channels
+// at most. By amix, ffmpeg 4.4 and 6.1 lose the rest of the first track where
+// another one of the same file ends before it, whether they are padded or not.
+function asOne(tracks, { start = 0, seconds, rate = 48000, out = "one", inputs = [] }) {
+  const clock = `atrim=end=${(start + seconds).toFixed(6)},asetpts=PTS-round(${start.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0`;
+  const end = `apad=whole_dur=${seconds.toFixed(6)},atrim=end_sample=${Math.round(seconds * rate)}`;
+  const each = tracks.map((track, n) => `[${inputs[n] || 0}:${track.index}]${clock},${onTwoSides(track)},${end}[${out}${n}]`);
+  const last = tracks.length - 1;
+  const sums = tracks.slice(1).map((_, n) => `[${n ? `${out}s${n}` : `${out}0`}][${out}${n + 1}]amerge=inputs=2,pan=stereo|c0=c0+c2|c1=c1+c3[${n + 1 < last ? `${out}s${n + 1}` : out}]`);
+  return [...each, ...sums].join(";");
+}
+
+// Where the one sound of several tracks ends, in seconds: with the last of them. Of each
+// of `tracks` the file says where it begins and ends, and what its longest `pause` is,
+// null or nothing where it does not say (statedSound()). `picture` is where the picture
+// ends, null where there is none or nothing says it.
+//
+// A damaged file can have a track whose times jump, by the minutes a computer slept or
+// by ten hours, and all that would be read, and written, as silence. Such a track is
+// heard as far as the picture and the others go: { end, late }, `late` the places of
+// those in `tracks`. It is one with a pause of more than ten minutes, or that begins as
+// long after all the rest has ended, and that ends as long after it. Nothing real is like
+// that, while a voice does go on for an hour after a picture that stands still. Of a file
+// that does not say how long the pauses are it is a track that ends an hour after the
+// picture and after another track.
+const PAUSE_MOST = 600;
+const PAST_MOST = 3600;
+function soundEnd(tracks, picture = null) {
+  const said = tracks.every(({ pause = null }) => pause !== null);
+  const odd = new Set();
+  let rest = picture;
+  if (said) {
+    for (const [n, { begin, end, pause }] of [...tracks.entries()].sort(([, a], [, b]) => a.begin - b.begin)) {
+      if (pause > PAUSE_MOST || (rest !== null && begin > rest + PAUSE_MOST)) odd.add(n);
+      else rest = Math.max(rest ?? end, end);
+    }
+  } else if (picture !== null) rest = Math.max(picture, Math.min(...tracks.map(({ end }) => end)));
+  const past = (end, n) => rest !== null && (said ? odd.has(n) && end > rest + PAUSE_MOST : end > rest + PAST_MOST);
+  const late = tracks.flatMap(({ end }, n) => (past(end, n) ? [n] : []));
+  return { end: Math.max(...tracks.map(({ end }, n) => (late.includes(n) ? rest : end))), late };
+}
+// What is said of those, `numbers` theirs, heard up to `end`.
+const lateWords = (numbers, end, of) => `The times of sound track${numbers.length > 1 ? "s" : ""} ${inWords(numbers)} of ${of} jump to long after the rest of it, as in a damaged file, so ${numbers.length > 1 ? "they are" : "it is"} heard up to ${end.toFixed(1)} s`;
+
+// The highest number such a track is named by: files have two, an editor's some more.
+const MOST = 99;
+
+// The tracks a run was told to hear, as "2", 2, "1,2" or [1, 2] names them, counted
+// from 1: their numbers from 0 on, each once and in order, or null for what names none.
+function tracksAsked(value) {
+  const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [value];
+  const numbers = list.map((one) => (typeof one === "number" || (typeof one === "string" && /^\s*\d+\s*$/.test(one)) ? Number(one) : NaN));
+  if (!numbers.length || !numbers.every((n) => Number.isInteger(n) && n >= 1 && n <= MOST)) return null;
+  return [...new Set(numbers)].sort((a, b) => a - b).map((n) => n - 1);
+}
+
+// Those tracks in words, each `track` its number: "1 (stereo, silent) and 2 (mono,
+// -19.2 LUFS)", the loudness of each from `loud` where it was measured, null for
+// one in which nothing is heard.
+const inWords = (words) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}` : words[0]);
+function tracksWords(tracks, loud = null) {
+  const wide = (n) => (n === 1 ? "mono" : n === 2 ? "stereo" : `${n} channels`);
+  const level = (x) => (x === null ? "silent" : `${x.toFixed(1)} LUFS`);
+  return inWords(tracks.map(({ track, channels }, n) => `${track} (${[...(channels > 0 ? [wide(channels)] : []), ...(loud ? [level(loud[n])] : [])].join(", ")})`.replace(" ()", "")));
+}
+
+module.exports = { statedSound, heardOf, tracksAsked, tracksWords, inWords, onTwoSides, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };

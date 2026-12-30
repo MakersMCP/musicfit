@@ -1835,6 +1835,9 @@ test("the README's and SKILL.md's parameters are the runs and the refusals they 
     }
   };
   for (const member of ["track", "length", "hit", "drop", "fade", "fps", "duck", "lufs", "bpm", "meter", "voice", "video", "video-sound", "end", "out", "analyze", "json"]) assert.equal(take(member), named.includes(member), member);
+  // A number is one of what sound-tracks takes, and the text says all of it.
+  assert.ok(take("sound-tracks"));
+  assert.ok(skill.includes("`sound-tracks` as a text, a number or a list of numbers, and a switch as true"));
   // README's words for the refusals of the parameters and for a name that
   // starts with a dash before --, as the kit gives them.
   const options = read("README.md").replace(/\s+/g, " ");
@@ -1899,7 +1902,7 @@ const HOSTILE = [
 // Every character that acts on a terminal or hides in text, but the line
 // feeds between the kit's own lines.
 const RAW = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
-const MEMBERS = ["track", "length", "hit", "drop", "fade", "fps", "duck", "lufs", "bpm", "meter", "voice", "video", "video-sound", "end", "out", "analyze", "json"];
+const MEMBERS = ["track", "length", "hit", "drop", "fade", "fps", "duck", "lufs", "bpm", "meter", "voice", "video", "video-sound", "sound-tracks", "end", "out", "analyze", "json"];
 // A value of printable ASCII with no quote and no backslash, and short,
 // reads in a refusal's JSON as in its text, so a JSON run of it tells no
 // more, but for the track and --out, whose JSON names what was taken.

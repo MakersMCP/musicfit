@@ -48,6 +48,11 @@ Options:
                     no speech found, is only turned down to --lufs if it is
                     louder. Without it, a video with more than a faint room
                     tone of its own is refused until you choose
+  --sound-tracks <n>
+                    which of the video's sound tracks to use, such as 2, or
+                    1,2 for two as one (default: those a player plays
+                    together). Without --video, which of the --voice file's,
+                    and without either, which of the track's
   --lufs <n>        loudness target in LUFS (default: -14)
   --end <kind>      auto, natural (the track's own ending) or fade (default: auto)
   --fade <s>        length of the closing fade, in whole beats (default: a bar)
@@ -68,9 +73,10 @@ not a link, owned by the user who runs musicfit, which is not checked on
 Windows. Its members are track (the track's path) and each option by its
 flag's name without the two dashes, as {"track": "track.mp3", "length":
 "960f", "fps": 30, "json": true}: a time or a number as text, read as its
-flag reads it, or as a JSON number, which is seconds for a time, and a
-switch as true or false. On the command line -- ends the options: the
-word after it is the track, also one whose name starts with a dash.
+flag reads it, or as a JSON number, which is seconds for a time,
+sound-tracks as a text, a number or a list of numbers, and a switch as true
+or false. On the command line -- ends the options: the word after it is the
+track, also one whose name starts with a dash.
 
 Times are seconds unless they end in f: frames at --fps, or with --video and
 no --fps at the video's frame rate. The track, the voice and
@@ -80,7 +86,7 @@ end in; a video's sound can be the track. Needs Node 22 or newer and
 ffmpeg 4.4 or newer; set FFMPEG_PATH to an ffmpeg's whole path, or to its
 name on PATH, to pick it.`;
 
-const VALUED = new Set(["--length", "--hit", "--drop", "--fps", "--voice", "--duck", "--video", "--video-sound", "--lufs", "--end", "--fade", "--bpm", "--meter", "--out"]);
+const VALUED = new Set(["--length", "--hit", "--drop", "--fps", "--voice", "--duck", "--video", "--video-sound", "--sound-tracks", "--lufs", "--end", "--fade", "--bpm", "--meter", "--out"]);
 const SWITCHES = { "--analyze": "analyze", "--json": "json" };
 // The options that take a time or a number, which the parameters may give
 // as a JSON number too.
@@ -95,6 +101,7 @@ const NUMBERS = new Set(["length", "hit", "drop", "fade", "fps", "duck", "lufs",
 // for weeks.
 const WORD_MOST = 100;
 const { cut, cutJson, writeAll } = require("./lib/params");
+const { tracksAsked } = require("./lib/tracks");
 
 // A value as an option's pattern reads it, or null past WORD_MOST.
 const word = (value) => {
@@ -205,10 +212,10 @@ function readArgv(argv) {
 }
 
 // What each member of the parameters takes: the track, a time or a number
-// (as text, read as its flag reads it, or as a JSON number), a text, or a
-// switch. A Map, so __proto__, constructor and toString are no members
-// (kit lessons 3.5).
-const MEMBERS = new Map([["track", "track"], ...[...VALUED].map((flag) => [flag.slice(2), NUMBERS.has(flag.slice(2)) ? "number" : "text"]), ...Object.values(SWITCHES).map((n) => [n, "switch"])]);
+// (as text, read as its flag reads it, or as a JSON number), a text, a
+// switch, or what build() reads as it is given. A Map, so __proto__,
+// constructor and toString are no members (kit lessons 3.5).
+const MEMBERS = new Map([["track", "track"], ...[...VALUED].map((flag) => [flag.slice(2), flag === "--sound-tracks" ? "given" : NUMBERS.has(flag.slice(2)) ? "number" : "text"]), ...Object.values(SWITCHES).map((n) => [n, "switch"])]);
 
 // A value of the parameters as a message shows it: as JSON writes it, a
 // number as JavaScript writes it, cut.
@@ -236,7 +243,7 @@ function readObject(object) {
       if (value === "") throw new Error(`${label} needs a value`);
       // A time or a number as text or as a finite JSON number, which stays
       // that number; a path or a word as text.
-      const finite = kind === "number" && typeof value === "number" && Number.isFinite(value);
+      const finite = kind === "given" || (kind === "number" && typeof value === "number" && Number.isFinite(value));
       if (typeof value !== "string" && !finite) throw new Error(`${label} takes ${kind === "number" ? "a text or a finite number" : "a text"}, not ${shown(value)}`);
       r.raw.set(name, value);
       r.given.push(label);
@@ -306,6 +313,11 @@ function build(r) {
   if (raw.duck !== undefined) {
     options.duck = Math.abs(number(raw.duck));
     if (!(options.duck >= 0 && options.duck <= 40)) throw new Error("--duck takes 0 to 40 dB");
+  }
+  if (raw["sound-tracks"] !== undefined) {
+    const given = raw["sound-tracks"];
+    options.soundTracks = typeof given === "string" && word(given) === null ? null : tracksAsked(given);
+    if (!options.soundTracks) throw new Error("--sound-tracks takes the numbers of the video's sound tracks, counted from 1, such as 2 or 1,2");
   }
   if (raw.lufs !== undefined) {
     options.lufs = number(raw.lufs);

@@ -8,10 +8,12 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { RATE, asGiven, decode, encodeWav, measure, measureFile, ready, quoted, where } = require("./audio");
+const { RATE, asGiven, encodeWav, measure, measureFile, ready, quoted, where } = require("./audio");
 const { tell } = require("./media");
 const { forgetGiven } = require("./given");
-const { probe, fits, ownSound, pastEnd, encodeAac, mux, mark, fpsText, PAST } = require("./video");
+const { probe, fits, pastEnd, encodeAac, mux, mark, fpsText, PAST } = require("./video");
+const { heardIn, decodeHeard, several, ownSound, tracksNotes } = require("./sounds");
+const { tracksWords } = require("./tracks");
 const { RATE: ANALYSIS_RATE } = require("./analyze");
 const { analyzeInThread } = require("./thread");
 const { plan } = require("./plan");
@@ -168,8 +170,8 @@ function files(track, options) {
   if (past) throw new Error(`Cannot write to ${cut(dir)}: ${past}: give another --out`);
 }
 
-// options: { length, hit, drop, fps, voice, duck, video, videoSound, lufs,
-// end, fade, bpm, meter, out, analyze, log }. Without fps, frames count at
+// options: { length, hit, drop, fps, voice, duck, video, videoSound, soundTracks,
+// lufs, end, fade, bpm, meter, out, analyze, log }. Without fps, frames count at
 // the video's frame rate with a video, and at 30 without one.
 async function fit(track, options) {
   try {
@@ -206,6 +208,14 @@ async function oneFit(track, options) {
   }
 }
 
+// Whether --sound-tracks is about a file (`open`), and the tracks it names of it
+// (`asked`), or null: it is about the video, or without one the voice, or without
+// either the track. The track or the voice that is the video itself is that file too.
+function askedOf(file, track, o) {
+  const open = sameFile(file, o.analyze ? track : o.video || o.voice || track);
+  return { open, asked: (open && o.soundTracks) || null };
+}
+
 // What --video brings, read before any work: the picture, refused when it
 // cannot take this fit, the rate frames count at, and what becomes of the
 // video's own sound. That sound is read now when it is laid in, so a video
@@ -226,10 +236,11 @@ async function readVideo(track, o) {
   // The same sound is never laid in twice: when the video itself is given
   // as the track, or as the voice, its own sound is left out and the track
   // or the voice plays in its place.
-  let sound = picture.sound ? o.videoSound : "none";
+  const sounds = await heardIn(o.video, o.soundTracks || null, picture.sounds);
+  let sound = picture.sounds.length ? o.videoSound : "none";
   let same = null;
-  if (picture.sound && sameFile(track, o.video)) same = "track";
-  else if (picture.sound && o.voice && sameFile(o.voice, o.video)) same = "voice";
+  if (picture.sounds.length && sameFile(track, o.video)) same = "track";
+  else if (picture.sounds.length && o.voice && sameFile(o.voice, o.video)) same = "voice";
   if (same) {
     sound = "drop";
     o.warnings.push(same === "track" ? `${picture.name}'s own sound is the track, so it is not laid in a second time.` : `${picture.name}'s own sound is the voice given with --voice, so it is laid in once, as the voice.`);
@@ -246,32 +257,32 @@ async function readVideo(track, o) {
   const video = { picture, sound, same, own: null, spans: [] };
   if (sound === "drop" || sound === "none") return video;
   o.log && o.log(`Reading ${picture.name}'s own sound`);
-  // Of several sound streams the first is read and laid in.
-  if (picture.sounds > 1) o.warnings.push(`${picture.name} has ${picture.sounds} sound streams and only the first is read: what the others hold is not in video.mp4.`);
   // As long as the picture, so the sound under it is made in its place.
   const samples = Math.round(picture.seconds * RATE);
-  const own = await ownSound(o.video, samples, picture.start);
+  const own = await ownSound(o.video, samples, picture.start, sounds);
+  o.warnings.push(...tracksNotes(sounds, { who: "the video", made: "video.mp4 has" }));
   // Every sound in it that stands out, the shortest click included.
   const heard = own ? await speech(own, { shortest: 0 }) : [];
   // A sound that never goes quiet, like a music bed, plays all the way
   // through even where speech() hears no more than a steady floor.
   const playing = async (x, stands) => ((await floorOf(x)) > -40 ? o.length : seconds(stands));
   const plays = own ? await playing(own, heard) : 0;
-  // Sound in a later stream, under a first with none to speak of, is the
-  // video's own sound too, and would be left out: whatever --video-sound
-  // says of it, keep and voice read only the first, so the run stops before
-  // any work. With drop, none is read and the run never comes here.
-  if (!(plays > 0)) {
-    for (let k = 1; k < picture.sounds; k++) {
+  // Sound in a track a player leaves out, where those it plays have none to
+  // speak of, is the video's own sound too, and would be left out: whatever
+  // --video-sound says of it, so the run stops before any work. With drop, none
+  // is read and the run never comes here, and --sound-tracks has named the ones to
+  // read.
+  if (!(plays > 0) && !sounds.asked) {
+    for (const one of sounds.tracks.filter((track) => !sounds.heard.includes(track))) {
       let other = null;
       try {
-        other = await ownSound(o.video, samples, picture.start, k);
+        other = await ownSound(o.video, samples, picture.start, { heard: [one] });
       } catch (err) {
         // A stream ffmpeg cannot read is one musicfit cannot lay in anyway.
         if (err.stopped) throw err;
       }
       const later = other ? await playing(other, await speech(other, { shortest: 0 })) : 0;
-      if (later > 0) throw new Error(`${picture.name} has ${picture.sounds} sound streams and musicfit reads only the first, which is silent or nearly so, while number ${k + 1} plays for ${later < 0.1 ? later.toFixed(2) : later.toFixed(1)} of its ${o.length.toFixed(1)} s: give --video a copy with that sound first, or --video-sound drop to go on without it`);
+      if (later > 0) throw new Error(`${picture.name} has ${sounds.all} sound tracks, and ${tracksWords(sounds.heard)} ${sounds.heard.length > 1 ? "are" : "is"} silent or nearly so, while ${tracksWords([one])} plays for ${later < 0.1 ? later.toFixed(2) : later.toFixed(1)} of its ${o.length.toFixed(1)} s: give --sound-tracks ${one.track} to take that one, or --video-sound drop to go on without it`);
     }
   }
   if (!own) return { ...video, sound: "none" };
@@ -392,9 +403,21 @@ async function make(track, options, run, video, writes) {
   };
   const log = options.log || (() => {});
   const trackName = path.basename(track);
+  // Which sound tracks of the track and of the voice are heard, before any work:
+  // --sound-tracks can name one that is not there.
+  const heard = async (file, own) => {
+    const { open, asked } = askedOf(file, track, options);
+    return { open, sounds: await heardIn(file, asked, own ? video.picture.sounds : null) };
+  };
+  const ours = await heard(track, video && video.same === "track");
+  const theirs = options.voice && !options.analyze ? await heard(options.voice, video && video.same === "voice") : null;
   log(`Reading ${trackName}`);
-  // The interleaved copy is let go as soon as it is split.
-  const [source, mono] = await Promise.all([decode(track, { rate: RATE, channels: 2 }).then(split), decode(track, { rate: ANALYSIS_RATE, channels: 1 })]);
+  // The interleaved copy is let go as soon as it is split. Of several sound tracks
+  // the first call measures which play, and the second goes by it.
+  const stereo = decodeHeard(track, ours.sounds, { rate: RATE, channels: 2 }).then(split);
+  if (ours.sounds) await stereo;
+  const [source, mono] = await Promise.all([stereo, decodeHeard(track, ours.sounds, { rate: ANALYSIS_RATE, channels: 1 })]);
+  options.warnings.push(...tracksNotes(ours.sounds, video && video.same === "track" ? { who: "the video", made: "video.mp4 has" } : { who: "the track file", made: options.analyze ? "musicfit read" : "fitted.wav has", open: ours.open }));
   const a = await analyzeInThread(mono, { bpm: options.bpm, meter: options.meter, drop: options.drop });
   // A drop found on a bar line moves onto the start of its hit.
   if (a.drop && !a.drop.given && a.mode !== "energy") {
@@ -427,16 +450,17 @@ async function make(track, options, run, video, writes) {
   let spans = [];
   let voiced = 0;
   // The voice that is the video's own sound is read on its timeline, and
-  // only so far past the end.
+  // only so far past the end, as one of several sound tracks is.
   const timeline = Boolean(video && video.same === "voice");
   if (options.voice) {
     log(`Ducking under ${path.basename(options.voice)}`);
-    let v = await split(await decode(options.voice, { rate: RATE, channels: 2, from: timeline ? video.picture.start : null, most: options.length + PAST }));
+    let v = await split(await decodeHeard(options.voice, theirs.sounds, { rate: RATE, channels: 2, from: timeline ? video.picture.start : null, most: options.length + PAST }));
     spoken = { L: new Float32Array(n), R: new Float32Array(n) };
     spoken.L.set(v.L.subarray(0, n));
     spoken.R.set(v.R.subarray(0, n));
     voiced = v.L.length;
     v = null;
+    options.warnings.push(...tracksNotes(theirs.sounds, timeline ? { who: "the video", made: "video.mp4 has" } : { who: "the voice file", made: "mix.wav has", open: theirs.open }));
     spans = await speech(spoken);
   }
   // The music dips --duck dB under the voice, and under the video's own
@@ -460,7 +484,7 @@ async function make(track, options, run, video, writes) {
     await encodeWav(mix, run.file("mix.wav"));
     mix = null;
     const over = voiced / RATE - options.length;
-    if (voiced > n + RATE * 0.05) options.warnings.push(`The voice runs ${timeline ? pastEnd(over) : `${over.toFixed(2)} s`} past the end and was cut there.`);
+    if (voiced > n + RATE * 0.05) options.warnings.push(`The voice runs ${timeline || several(theirs.sounds) ? pastEnd(over) : `${over.toFixed(2)} s`} past the end and was cut there.`);
     if (!spans.length) options.warnings.push("No speech was found in the voice track, so the music was not ducked.");
   }
   // The music now dips, so as a whole it reads off the target: quieter,

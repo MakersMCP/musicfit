@@ -665,14 +665,17 @@ async function floats(chunks) {
 // silence, gigabytes of it held by ffmpeg and by musicfit. `from` is made the
 // sound's 0 before that, as aresample counts its first_pts at the rate of what it
 // is given, 44.1 kHz of many, and not at the one it gives.
+// With `jump`, times that jump by more than so many seconds are closed up before all
+// that: what comes after them follows what was before.
 // Refused when it cannot be read, or is cut short or damaged: an MP4, a MOV
 // or an M4A whose index stops part way by its own boxes, as ffmpeg may read
 // part of one and say nothing, or comes after an ID3v2 tag (see
 // refusedByBoxes() in unread.js), and any file ffmpeg says so of as it reads.
-async function decode(file, { rate = RATE, channels = 2, from = null, most = Infinity, stream = 0 } = {}) {
+async function decode(file, { rate = RATE, channels = 2, from = null, most = Infinity, stream = 0, jump = null } = {}) {
   const timeline = from === null ? [] : ["-copyts"];
   const upTo = from !== null && Number.isFinite(most) ? `atrim=end=${(from + most).toFixed(6)},` : "";
-  const align = from === null ? [] : ["-af", `${upTo}asetpts=PTS-round(${from.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0`];
+  const closed = jump === null ? "" : `asetpts='if(isnan(PREV_INPTS),PTS,PREV_OUTPTS+if(gt(PTS-PREV_INPTS,${jump}/TB),1024,PTS-PREV_INPTS))',`;
+  const align = from === null ? [] : ["-af", `${closed}${upTo}asetpts=PTS-round(${from.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0`];
   const at = where(file);
   const { input } = opening(file);
   const layout = boxes(at);
@@ -752,8 +755,9 @@ function summary(stderr) {
   return { integrated: integrated <= -70 ? -Infinity : integrated, truePeak: read("Peak"), range: read("LRA") };
 }
 
-async function measure(samples, { rate = RATE, channels = 2 } = {}) {
-  const { stderr } = await run(["-v", "info", "-nostats", "-f", "f32le", "-ar", String(rate), "-ac", String(channels), "-i", "pipe:0", "-af", METER, "-f", "null", "-"], samples);
+// `before` are the filters it goes through first, as TO_METER in tracks.js.
+async function measure(samples, { rate = RATE, channels = 2, before = "" } = {}) {
+  const { stderr } = await run(["-v", "info", "-nostats", "-f", "f32le", "-ar", String(rate), "-ac", String(channels), "-i", "pipe:0", "-af", `${before}${METER}`, "-f", "null", "-"], samples);
   return summary(stderr);
 }
 

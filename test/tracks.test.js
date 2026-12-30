@@ -1,0 +1,320 @@
+"use strict";
+
+// Which sound tracks of a video a player gives together, and their one sound
+// (tracks.js). The file is the same in every kit that has it, as tracks.js is.
+
+const assert = require("node:assert/strict");
+const { execFileSync, spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+const LIB = [["skills", require("../package.json").name, "scripts", "lib"], ["src"]].map((at) => path.join(__dirname, "..", ...at)).find((dir) => fs.existsSync(path.join(dir, "tracks.js")));
+const { statedSound, heardOf, tracksAsked, tracksWords, inWords, onTwoSides, TO_METER, asOne, soundEnd, lateWords, readable, unsure, noDecoder } = require(path.join(LIB, "tracks.js"));
+
+const missing = ["ffmpeg", "ffprobe"].some((tool) => spawnSync(tool, ["-version"]).error) && !process.env.CI ? "ffmpeg is not installed" : false;
+const folder = (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tracks-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+
+// The boxes of an MP4 made by hand: `long` gives a box its length in eight
+// bytes, `open` lets it go to the end of the file.
+const box = (name, body, { long = false, open = false } = {}) => {
+  const head = Buffer.alloc(long ? 16 : 8);
+  head.writeUInt32BE(long ? 1 : open ? 0 : 8 + body.length, 0);
+  head.write(name, 4, "latin1");
+  if (long) head.writeBigUInt64BE(BigInt(16 + body.length), 8);
+  return Buffer.concat([head, body]);
+};
+const numbers = (...list) => Buffer.concat(list.map((n) => { const four = Buffer.alloc(4); four.writeUInt32BE(n); return four; }));
+const trak = (kind, { on = true, group = 0, version = 0, times = [[100, 1024]] } = {}) => {
+  const tkhd = Buffer.alloc(version ? 96 : 84);
+  tkhd[0] = version;
+  tkhd[3] = on ? 7 : 6;
+  tkhd.writeInt16BE(group, version ? 46 : 34);
+  const hdlr = Buffer.alloc(25);
+  hdlr.write(kind, 8, "latin1");
+  // QuickTime has a second one further in, of another kind.
+  const inner = Buffer.alloc(25);
+  inner.write("url ", 8, "latin1");
+  // 48,000 to the second, and how many pieces of its sound stand how long.
+  const mdhd = Buffer.alloc(version ? 36 : 24);
+  mdhd[0] = version;
+  mdhd.writeUInt32BE(48_000, version ? 20 : 12);
+  const table = times ? [box("stbl", Buffer.concat([box("stsd", Buffer.alloc(16)), box("stts", numbers(0, times.length, ...times.flat()))]))] : [];
+  return box("trak", Buffer.concat([box("edts", Buffer.alloc(8)), box("tkhd", tkhd), box("mdia", Buffer.concat([box("mdhd", mdhd), box("hdlr", hdlr), box("minf", Buffer.concat([box("hdlr", inner), ...table]))]))]));
+};
+const stated = (dir, bytes) => {
+  const file = path.join(dir, "made");
+  fs.writeFileSync(file, bytes);
+  const fd = fs.openSync(file);
+  try {
+    return statedSound(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+};
+
+test("an MP4's index says of each sound track whether it is on and which others it stands for", (t) => {
+  const dir = folder(t);
+  const head = box("ftyp", Buffer.from("isom\0\0\0\0"));
+  const all = [trak("vide"), trak("soun"), trak("soun", { on: false, group: 3 }), trak("text", { group: 9 }), trak("soun", { version: 1, group: 3 })];
+  const times = { pause: 1024 / 48_000, lasts: 102_400 / 48_000 };
+  const want = [{ on: true, group: 0, ...times }, { on: false, group: 3, ...times }, { on: true, group: 3, ...times }];
+  const moov = (more) => box("moov", Buffer.concat([box("mvhd", Buffer.alloc(100)), ...all]), more);
+  assert.deepEqual(stated(dir, Buffer.concat([head, moov(), box("mdat", Buffer.alloc(50))])), want);
+  // The index last, behind media whose length takes eight bytes, and one that goes
+  // on to the file's end.
+  assert.deepEqual(stated(dir, Buffer.concat([head, box("mdat", Buffer.alloc(50), { long: true }), moov({ open: true })])), want);
+  assert.deepEqual(stated(dir, Buffer.concat([head, moov({ long: true })])), want);
+  // Nothing is said by a file with no index, with none of a sound, with a track whose
+  // header breaks off, or that is of another kind.
+  assert.equal(stated(dir, Buffer.concat([head, box("mdat", Buffer.alloc(50))])), null);
+  assert.equal(stated(dir, Buffer.concat([head, box("moov", trak("vide"))])), null);
+  assert.equal(stated(dir, Buffer.concat([head, box("moov", box("trak", Buffer.concat([box("mdia", box("hdlr", Buffer.from("\0\0\0\0\0\0\0\0soun"))), box("tkhd", Buffer.alloc(20))])))])), null);
+  assert.equal(stated(dir, Buffer.from("RIFF\x10\0\0\0WAVEfmt ")), null);
+  assert.equal(stated(dir, Buffer.alloc(0)), null);
+  // A box shorter than its own head ends the look and does not hold it up, and so does
+  // a file made of nothing but boxes.
+  assert.equal(stated(dir, Buffer.concat([head, Buffer.from([0, 0, 0, 3, 102, 114, 101, 101]), moov()])), null);
+  assert.equal(stated(dir, Buffer.concat([Buffer.concat(Array.from({ length: 30_000 }, () => box("free", Buffer.alloc(0)))), moov()])), null);
+});
+
+test("the index says how long a sound track is and the longest pause in it, and nothing of one whose times it does not hold", (t) => {
+  const dir = folder(t);
+  const said = (...times) => stated(dir, box("moov", Buffer.concat(times.map((one, n) => trak("soun", { times: one, version: n % 2 })))));
+  // One that jumps ten hours, and one of a clock that wavers for twenty thousand pieces and pauses for a minute in the last.
+  const wavers = Array.from({ length: 20_000 }, (_, n) => [1, 1020 + (n % 9)]);
+  const [jumps, slow, plain] = said([[500, 1024], [1, 36_000 * 48_000], [600, 1024]], [...wavers, [1, 60 * 48_000]], [[7, 1024], [0, 90_000]]);
+  assert.deepEqual([jumps.pause, slow.pause, plain.pause], [36_000, 60, 1024 / 48_000]);
+  assert.deepEqual([jumps.lasts, plain.lasts], [36_000 + (1100 * 1024) / 48_000, (7 * 1024) / 48_000]);
+  assert.ok(Math.abs(slow.lasts - 60 - (20_000 * 1024) / 48_000) < 0.01, String(slow.lasts));
+  // Written in fragments, or by an index that has no such table.
+  assert.deepEqual(said([], null).map(({ pause, lasts }) => [pause, lasts]), [[null, null], [null, null]]);
+  assert.deepEqual(stated(dir, box("moov", Buffer.concat([trak("soun"), box("mvex", Buffer.alloc(8))]))), [{ on: true, group: 0, pause: null, lasts: null }]);
+  // More rows stated than there are.
+  const cut = box("moov", trak("soun", { times: [[5, 1024]] }));
+  cut.writeUInt32BE(4_000_000_000, cut.indexOf("stts") + 8);
+  assert.deepEqual(stated(dir, cut), [{ on: true, group: 0, pause: 1024 / 48_000, lasts: 5120 / 48_000 }]);
+});
+
+test("heard is each track that is on, of those that stand for one another the first alone, and else the first", () => {
+  const tracks = (n) => Array.from({ length: n }, (_, i) => ({ index: i + 1, codec: "aac", channels: 2 }));
+  const on = (group = 0) => ({ on: true, group });
+  const off = (group = 0) => ({ on: false, group });
+  // A Mac's recorder: the computer's own sound and the microphone, both on.
+  assert.deepEqual(heardOf(tracks(2), [on(), on()]), [0, 1]);
+  // OBS Studio's own MP4: all on, all for one another.
+  assert.deepEqual(heardOf(tracks(6), Array.from({ length: 6 }, () => on(1))), [0]);
+  // ffmpeg's: one on.
+  assert.deepEqual(heardOf(tracks(2), [on(1), off(1)]), [0]);
+  assert.deepEqual(heardOf(tracks(2), [off(1), on(1)]), [1]);
+  assert.deepEqual(heardOf(tracks(4), [on(2), on(5), on(2), on()]), [0, 1, 3]);
+  assert.deepEqual(heardOf(tracks(3), [off(), off(), off()]), [0]);
+  // An iPhone's: the same sound in AAC and in a form ffmpeg has no name for.
+  const phone = [{ index: 1, codec: "", channels: 4 }, { index: 2, codec: "aac", channels: 2 }];
+  assert.deepEqual(heardOf(phone, [on(1), off(1)]), [1]);
+  assert.deepEqual(heardOf([phone[1], { ...phone[0], codec: "none" }], [on(), on()]), [0]);
+  // One ffmpeg has a name for and was seen to have no decoder for is left out too.
+  const [aac, apac] = [{ codec: "aac", channels: 1 }, { codec: "apple_apac", channels: 4, undecoded: true }];
+  assert.deepEqual([aac, { ...aac, undecoded: false }, apac].map(readable), [true, true, false]);
+  assert.deepEqual(heardOf([apac, aac], [on(), on()]), [1]);
+  // Nothing said, or not of as many.
+  assert.deepEqual(heardOf(tracks(3)), [0]);
+  assert.deepEqual(heardOf(tracks(3), [on(), on()]), [0]);
+  assert.deepEqual(heardOf(tracks(1), [off()]), [0]);
+  assert.deepEqual(heardOf([]), []);
+  assert.deepEqual(heardOf([phone[0]]), [0]);
+});
+
+test("ffmpeg is asked whether it decodes a track of whose samples ffprobe says nothing, and its own words tell", () => {
+  const samples = null;
+  // An iPhone's spatial sound, and DTS that begins far into the file.
+  assert.deepEqual([{ codec: "apple_apac", samples, channels: 4 }, { codec: "dts", samples, channels: 2 }].map(unsure), [true, true]);
+  // One that begins late in an MPEG-TS, one without a name, and one ffprobe says all of.
+  assert.deepEqual([{ codec: "aac", samples, channels: 0 }, { codec: "", samples, channels: 4 }, { codec: "aac", samples: "fltp", channels: 2 }, { codec: "aac", channels: 2 }].map(unsure), [false, false, false, false]);
+  // As ffmpeg 4.4, 6.1 and 9.0 say it, and with the names of the parts that say it taken off.
+  for (const said of [
+    "Decoder (codec mpegh_3d_audio) not found for input stream #0:2",
+    "[aist#0:2/none @ 0x55f02d083ec0] Decoding requested, but no decoder found for: none\n[aost#0:0/pcm_s16le @ 0x55f02d080ec0] Error initializing a simple filtergraph",
+    "[aist#0:2/apple_apac @ 0x5fa1e45258c0] Decoding requested, but no decoder found for: apple_apac\nError opening output file -.",
+    "Decoding requested, but no decoder found for: ac4",
+  ]) assert.equal(noDecoder(said), true, said);
+  for (const said of ["", "[dca @ 0x55f02d083ec0] Invalid data found", "Error opening input file Decoder (codec none) not found.mov."]) assert.equal(noDecoder(said), false, said);
+});
+
+// How loud a tone is in stereo samples at 48 kHz between two seconds, on one side.
+const level = (samples, hz, from, to, side = 0) => {
+  let [s, c] = [0, 0];
+  for (let i = Math.round(from * 48000); i < Math.round(to * 48000); i++) {
+    const w = (2 * Math.PI * hz * i) / 48000;
+    s += (samples[2 * i + side] || 0) * Math.sin(w);
+    c += (samples[2 * i + side] || 0) * Math.cos(w);
+  }
+  return (2 * Math.hypot(s, c)) / Math.round((to - from) * 48000);
+};
+
+test("several tracks are read as one: each at its own level, in its own seconds and to its own end, whichever ends first", { skip: missing }, (t) => {
+  const dir = folder(t);
+  // Three tones, each [hertz, peak, channels, rate, begins, lasts].
+  const tones = { low: [300, 0.1, 2, 48000], voice: [1000, 0.4, 1, 44100], high: [2500, 0.2, 2, 32000] };
+  const make = (file, rows) => {
+    const inputs = rows.flatMap(([name, begins, lasts]) => {
+      const [hz, peak, channels, rate] = tones[name];
+      return ["-itsoffset", String(begins), "-f", "lavfi", "-i", `aevalsrc=${Array.from({ length: channels }, () => `${peak}*sin(2*PI*${hz}*t)`).join("|")}:s=${rate}:d=${lasts}`];
+    });
+    execFileSync("ffmpeg", ["-nostdin", "-v", "error", ...inputs, ...rows.flatMap((_, i) => ["-map", `${i}:a`, `-disposition:a:${i}`, "default"]), "-c:a", "pcm_f32le", "-y", path.join(dir, file)]);
+    return path.join(dir, file);
+  };
+  const read = (file, tracks, how) => {
+    const out = path.join(dir, "one.f32");
+    execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-copyts", ...(how.inputs || [0]).flatMap(() => ["-i", file]), "-filter_complex", asOne(tracks, how), "-map", "[one]", "-c:a", "pcm_f32le", "-f", "f32le", "-y", out]);
+    return new Float32Array(new Uint8Array(fs.readFileSync(out)).buffer);
+  };
+  const close = (got, want, what) => assert.ok(Math.abs(got - want) < 0.004 + want * 0.02, `${what}: ${got.toFixed(4)}, not ${want}`);
+  const cases = [
+    [["low", 0, 4], ["voice", 0, 2]],
+    [["low", 0, 2], ["voice", 0, 4]],
+    [["voice", 1.5, 2], ["low", 0, 4]],
+    [["low", 0.5, 1], ["voice", 1.5, 2.5], ["high", 0, 2.2]],
+  ];
+  for (const rows of cases) {
+    const what = JSON.stringify(rows);
+    const tracks = rows.map(([name], index) => ({ index, channels: tones[name][2] }));
+    const file = make("tones.mov", rows);
+    const got = read(file, tracks, { seconds: 4 });
+    assert.equal(got.length, 2 * 4 * 48000, what);
+    const apart = { seconds: 4, inputs: [...tracks.keys()] };
+    assert.deepEqual([...asOne(tracks, apart).matchAll(/\[(\d+:\d+)\]/g)].map((m) => m[1]), tracks.map(({ index }) => `${index}:${index}`));
+    assert.equal(Buffer.compare(Buffer.from(read(file, tracks, apart).buffer), Buffer.from(got.buffer)), 0, `${what} from an input each`);
+    for (const [name, begins, lasts] of rows) {
+      const [hz, peak] = tones[name];
+      for (const side of [0, 1]) {
+        close(level(got, hz, begins + 0.1, begins + lasts - 0.1, side), peak, `${what} ${name}`);
+        if (begins > 0.2) close(level(got, hz, 0, begins - 0.1, side), 0, `${what} ${name} before it begins`);
+        if (begins + lasts < 3.8) close(level(got, hz, begins + lasts + 0.1, 4, side), 0, `${what} ${name} after its end`);
+      }
+    }
+    // From a later second on, and shorter, each from an input of its own.
+    const part = read(file, tracks, { start: 1.75, seconds: 1.5, inputs: [...tracks.keys()] });
+    assert.equal(part.length, 2 * 1.5 * 48000, what);
+    for (const [name, begins, lasts] of rows) {
+      const [hz, peak] = tones[name];
+      const [from, to] = [Math.max(0, begins - 1.75), Math.min(1.5, begins + lasts - 1.75)];
+      if (to - from > 0.3) close(level(part, hz, from + 0.05, to - 0.05), peak, `${what} ${name} in the part`);
+      if (from > 0.1) close(level(part, hz, 0, from - 0.05), 0, `${what} ${name} in the part before it begins`);
+      if (to < 1.4) close(level(part, hz, Math.max(0, to) + 0.05, 1.5), 0, `${what} ${name} in the part after its end`);
+    }
+  }
+});
+
+test("as many tracks as an editor's file can have are added as two are, which is more than one of ffmpeg's filters takes at once", { skip: missing }, (t) => {
+  const file = path.join(folder(t), "many.mov");
+  const many = Array.from({ length: 40 }, (_, index) => ({ index, channels: 1 }));
+  execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.02*sin(2*PI*1000*t):s=48000:d=0.5", ...many.flatMap(() => ["-map", "0:a"]), "-c:a", "pcm_s16le", "-y", file]);
+  const bytes = execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-i", file, "-filter_complex", asOne(many, { seconds: 0.5 }), "-map", "[one]", "-c:a", "pcm_f32le", "-f", "f32le", "-"], { maxBuffer: 1 << 24 });
+  const got = new Float32Array(new Uint8Array(bytes).buffer);
+  assert.equal(got.length, 2 * 0.5 * 48000);
+  for (const side of [0, 1]) assert.ok(Math.abs(level(got, 1000, 0.05, 0.45, side) - 0.8) < 0.01, `side ${side}: ${level(got, 1000, 0.05, 0.45, side)}`);
+});
+
+test("the one sound begins at 0 at the second it was asked from, as long as it was asked, a hole in a track stays one, and a time that jumps hours on is no silence to hold", { skip: missing }, (t) => {
+  const dir = folder(t);
+  // Two tones of four seconds, the second one of which goes on so many seconds later
+  // after its first.
+  const make = (name, later) => {
+    const file = path.join(dir, name);
+    execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=300:r=44100:d=4", "-f", "lavfi", "-i", `aevalsrc=0.4*sin(2*PI*1000*t):s=22050:d=4,asetpts='PTS+gte(T,1)*${later}/TB'`, "-map", "0:a", "-map", "1:a", "-c:a", "pcm_s16le", "-y", file]);
+    return file;
+  };
+  const tracks = [{ index: 0, channels: 1 }, { index: 1, channels: 1 }];
+  const read = (file, start, seconds) => {
+    const out = path.join(dir, "one.f32");
+    const run = spawnSync("ffmpeg", ["-nostdin", "-nostats", "-benchmark", "-copyts", "-i", file, "-filter_complex", asOne(tracks, { start, seconds, out: "s" }), "-map", "[s]", "-c:a", "pcm_f32le", "-f", "f32le", "-y", out], { encoding: "utf8", maxBuffer: 1 << 26, timeout: 60_000 });
+    assert.equal(run.status, 0, run.stderr);
+    const bytes = fs.readFileSync(out);
+    // What ffmpeg says that it held at most, in a unit that is another one on a Mac.
+    return { samples: new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4), held: Number(/bench: maxrss=(\d+)/.exec(run.stderr)[1]) };
+  };
+  const hole = make("hole.mkv", 1.5);
+  for (const [start, seconds] of [[0, 3.5], [0.25, 3], [0.5001, 0.4]]) {
+    const { samples } = read(hole, start, seconds);
+    assert.equal(samples.length, 2 * Math.round(seconds * 48000), `${start} ${seconds}`);
+    for (const [from, to, peak] of [[0, 1, 0.4], [1, 2.5, 0], [2.5, 3.5, 0.4]]) {
+      const [a, b] = [Math.max(0, from - start) + 0.05, Math.min(seconds, to - start) - 0.05];
+      if (b - a > 0.2) assert.ok(Math.abs(level(samples, 1000, a, b) - peak) < 0.01, `from ${start}: ${a} to ${b} is ${level(samples, 1000, a, b).toFixed(3)}, not ${peak}`);
+    }
+  }
+  const usual = read(hole, 0.25, 1.5);
+  const jump = read(make("hours.mkv", 36_000), 0.25, 1.5);
+  assert.equal(jump.samples.length, usual.samples.length);
+  assert.ok(jump.held < 3 * usual.held, `${jump.held} held, and ${usual.held} without the jump`);
+});
+
+test("a meter hears a sound shorter than the four tenths of a second it reads at a time, and one behind the last whole tenth", { skip: missing }, () => {
+  // Silence of so many seconds, then a tone for so many.
+  const heard = (silence, tone) => {
+    const r = spawnSync("ffmpeg", ["-hide_banner", "-nostdin", "-v", "info", "-nostats", "-f", "lavfi", "-i", `aevalsrc='if(lt(t,${silence}),0,0.25*sin(2*PI*1000*t))':s=48000:d=${silence + tone}`, "-af", `${onTwoSides({ channels: 1 })},${TO_METER},ebur128=framelog=verbose`, "-f", "null", "-"], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return Number((/ I: +(-?[\d.]+) LUFS/.exec(r.stderr.slice(r.stderr.lastIndexOf("Integrated loudness:"))) || [0, -Infinity])[1]);
+  };
+  for (const [silence, tone] of [[0, 0.2], [0, 0.05], [0.5, 0.06], [5, 0.06]]) {
+    const level = heard(silence, tone);
+    assert.ok(level > -40 && level < -10, `${tone} s behind ${silence}: ${level} LUFS`);
+  }
+  assert.ok(!(heard(1, 0) > -70), "silence");
+});
+
+test("the one sound ends with the last of its tracks, but a track whose times jump is heard as far as the picture and the others go", () => {
+  // Each track is [where it ends, its longest pause, where it begins].
+  const tracks = (list) => list.map(([end, pause = 0.02, begin = 0]) => ({ begin, end, pause }));
+  for (const [list, picture, want] of [
+    [[[24], [24]], 24, { end: 24, late: [] }],
+    // A real voice goes on after the picture for as long as it does: a minute, or an hour and more over a cover.
+    [[[24], [90]], 24, { end: 90, late: [] }],
+    [[[24], [7200]], 24, { end: 7200, late: [] }],
+    // Its times jump by ten hours, by one, by eleven minutes; in the first, in both, twice.
+    [[[24], [36_024, 36_000]], 24, { end: 24, late: [1] }],
+    [[[24], [3624, 3600]], 24, { end: 24, late: [1] }],
+    [[[684, 660], [24]], 24, { end: 24, late: [0] }],
+    [[[36_024, 36_000], [36_030, 36_000]], 24, { end: 24, late: [0, 1] }],
+    [[[7200], [90_000, 40_000], [7100]], 24, { end: 7200, late: [1] }],
+    // It begins hours after all the rest.
+    [[[24], [36_024, 0.02, 36_000]], 24, { end: 24, late: [1] }],
+    [[[36_024, 0.02, 36_000], [20]], 24, { end: 24, late: [0] }],
+    [[[36_024, 0.02, 36_000], [36_100, 0.02, 36_001]], 24, { end: 24, late: [0, 1] }],
+    // One that joins eleven minutes in, where one of three has ended and one goes on, does not, nor do two that begin late with nothing before them.
+    [[[24], [3600], [4300, 0.02, 700]], 24, { end: 4300, late: [] }],
+    [[[2000, 0.02, 700], [760, 0.02, 701]], null, { end: 2000, late: [] }],
+    // A pause of nine minutes, and one of an hour in a film that goes on beside it, are pauses.
+    [[[24], [564, 540]], 24, { end: 564, late: [] }],
+    [[[7200], [7230, 3600]], 7200, { end: 7230, late: [] }],
+    // No picture to go by: the others are, and where each jumps nothing is.
+    [[[24], [36_024, 36_000]], null, { end: 24, late: [1] }],
+    [[[24], [36_024, 0.02, 36_000]], null, { end: 24, late: [1] }],
+    [[[36_024, 36_000], [36_030, 36_000]], null, { end: 36_030, late: [] }],
+    [[[24], [7200]], null, { end: 7200, late: [] }],
+    // A file that does not say how long the pauses are: an hour after the picture and another track.
+    [[[24, null], [3624, null]], 24, { end: 3624, late: [] }],
+    [[[24, null], [36_024, null]], 24, { end: 24, late: [1] }],
+    [[[7200, null], [7230, null]], 24, { end: 7230, late: [] }],
+    [[[24, null], [36_024, null]], null, { end: 36_024, late: [] }],
+  ]) assert.deepEqual(soundEnd(tracks(list), picture), want, JSON.stringify([list, picture]));
+  assert.deepEqual(soundEnd([{ end: 24 }, { end: 36_024 }], 24), { end: 24, late: [1] });
+  assert.equal(lateWords([2], 24.04, "the video"), "The times of sound track 2 of the video jump to long after the rest of it, as in a damaged file, so it is heard up to 24.0 s");
+  assert.equal(lateWords([1, 3], 7200, "the recording"), "The times of sound tracks 1 and 3 of the recording jump to long after the rest of it, as in a damaged file, so they are heard up to 7200.0 s");
+});
+
+test("a run is told which tracks to hear by their numbers, and says which it heard", () => {
+  for (const [given, want] of [["2", [1]], [2, [1]], ["1,2", [0, 1]], [" 2, 1", [0, 1]], [[3, 1, "3"], [0, 2]], ["99", [98]]]) assert.deepEqual(tracksAsked(given), want, JSON.stringify(given));
+  for (const given of ["", " ", "0", 0, "1-2", "1,,2", "mic", "1.5", 1.5, -1, "-1", "1e1", "100", 100, [], [[1]], [null], null, undefined, true, {}]) assert.equal(tracksAsked(given), null, String(JSON.stringify(given)));
+  const two = [{ track: 1, channels: 2 }, { track: 2, channels: 1 }];
+  assert.equal(tracksWords(two), "1 (stereo) and 2 (mono)");
+  assert.equal(tracksWords(two, [null, -19.24]), "1 (stereo, silent) and 2 (mono, -19.2 LUFS)");
+  assert.equal(tracksWords([{ track: 3, channels: 6 }]), "3 (6 channels)");
+  assert.equal(tracksWords([{ track: 1, channels: 0 }, two[1], { track: 4, channels: 2 }], [-20, null, -30]), "1 (-20.0 LUFS), 2 (mono, silent) and 4 (stereo, -30.0 LUFS)");
+  assert.equal(tracksWords([{ track: 5, channels: 0 }]), "5");
+  assert.equal(inWords([3]), 3);
+});

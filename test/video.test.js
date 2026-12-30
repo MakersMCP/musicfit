@@ -2121,7 +2121,7 @@ test("with keep, when no encoding comes in at -1 dBTP or under, video.mp4 keeps 
   assert.deepEqual(kept, fs.readFileSync(`${state}.1`, "utf8").split("\n").filter((l) => /^\d/.test(l)));
 });
 
-// A film with two sound streams, as `sounds` (files) in order.
+// A film with two sound tracks, the second of which is off, as `sounds` (files) in order.
 function filmSounds(name, sounds) {
   const file = at(`${name}.mp4`);
   if (!fs.existsSync(file)) ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", ...sounds.flatMap((s) => ["-i", s]), "-map", "0:v:0", ...sounds.flatMap((_, k) => ["-map", `${k + 1}:a:0`]), "-c:v", "mpeg4", "-q:v", "6", "-c:a", "aac", "-b:a", "128k", "-t", "12", file]);
@@ -2130,30 +2130,30 @@ function filmSounds(name, sounds) {
 
 const silence = () => wav("silence", 12, () => {});
 
-test("a video with more than one sound stream: sound in a later one under a silent first is refused with keep and voice too, drop goes on without it, and a run that goes on says only the first is read", () => {
+test("a video with more than one sound track: sound in one that is off, under a silent first, is refused with keep and voice too, drop goes on without it, and a run that goes on says which one it has", () => {
   const { file } = fixture("house");
   const twoStreams = filmSounds("two-streams", [silence(), speech()]);
   // Nothing to hear in the first, a voice in the second: refused before any
-  // work, as keep and voice would read only the silent first stream.
+  // work, as keep and voice would read only the silent first track.
   const out = at("two-streams-fit");
   for (const how of [[], ["--video-sound", "keep"], ["--video-sound", "voice"]]) {
     const refused = cli([file, "--length", "12", "--video", twoStreams, ...how, "--out", out]);
     assert.equal(refused.status, 1, `${how}: ${refused.stderr}`);
-    assert.match(refused.stderr, /musicfit: two-streams\.mp4 has 2 sound streams and musicfit reads only the first, which is silent or nearly so, while number 2 plays for \d+\.\d of its 12\.0 s: give --video a copy with that sound first, or --video-sound drop to go on without it\n$/);
+    assert.match(refused.stderr, /musicfit: two-streams\.mp4 has 2 sound tracks, and 1 \(stereo\) is silent or nearly so, while 2 \(stereo\) plays for \d+\.\d of its 12\.0 s: give --sound-tracks 2 to take that one, or --video-sound drop to go on without it\n$/);
     assert.ok(!fs.existsSync(out));
   }
-  // Left out on purpose: no stream is read, so nothing is said of them.
+  // Left out on purpose: no track is read, so nothing is said of them.
   const dropped = cli([file, "--length", "12", "--video", twoStreams, "--video-sound", "drop", "--out", at("two-streams-drop")]);
   assert.equal(dropped.status, 0, dropped.stderr);
-  assert.doesNotMatch(dropped.stdout, /sound streams/);
+  assert.doesNotMatch(dropped.stdout, /sound track/);
   // Sound in the first: asked as for any video, and with no sound in the
   // others none of them is refused for it.
   const firstSounds = filmSounds("first-sounds", [speech(), silence()]);
   const inFirst = cli([file, "--length", "12", "--video", firstSounds, "--out", at("first-sounds-fit")]);
   assert.equal(inFirst.status, 1);
   assert.match(inFirst.stderr, /first-sounds\.mp4 has sound of its own for \d+\.\d of its 12\.0 s, so say what becomes of it with --video-sound/);
-  // The user chose: a note says what is not in video.mp4, in all three places.
-  const note = "first-sounds.mp4 has 2 sound streams and only the first is read: what the others hold is not in video.mp4.";
+  // The user chose: a note says which one video.mp4 has, in all three places.
+  const note = "The video has 2 sound tracks, and video.mp4 has one of them, 1 (stereo). For another give its number, as --sound-tracks 2, or --sound-tracks 1,2 for two as one.";
   const kept = cli([file, "--length", "12", "--video", firstSounds, "--video-sound", "keep", "--out", out]);
   assert.equal(kept.status, 0, kept.stderr);
   assert.ok(kept.stdout.includes(`\n  Note    ${note}\n`), kept.stdout);
@@ -2164,7 +2164,7 @@ test("a video with more than one sound stream: sound in a later one under a sile
   assert.equal(listed.match(/Stream #0:\d+.*: Audio: /g).length, 1);
   const quiet = cli([file, "--length", "12", "--video", filmSounds("all-silent", [silence(), silence()]), "--out", at("all-silent-fit")]);
   assert.equal(quiet.status, 0, quiet.stderr);
-  assert.match(quiet.stdout, /Note {4}all-silent\.mp4 has 2 sound streams and only the first is read/);
+  assert.match(quiet.stdout, /Note {4}The video has 2 sound tracks, and video\.mp4 has one of them, 1 \(stereo\)\. /);
 });
 
 test("subtitle streams, which video.mp4 does not hold, are named in a note, whatever becomes of the video's own sound", () => {
@@ -2194,16 +2194,16 @@ test("subtitle streams, which video.mp4 does not hold, are named in a note, what
   assert.doesNotMatch(cli([file, "--length", "12", "--hit", "8", "--video", film("mute"), "--out", at("no-words-fit")]).stdout, /subtitle/);
 });
 
-test("a sound stream two programs of an MPEG-TS share, which ffmpeg lists under each of them, is one stream: a run that keeps it says nothing of other sound streams, on every ffmpeg", () => {
+test("a sound stream two programs of an MPEG-TS share, which ffmpeg lists under each of them, is one stream: a run that keeps it says nothing of other sound tracks, on every ffmpeg", () => {
   const shared = at("shared-sound.ts");
   ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-i", effects(), "-map", "0:v", "-map", "1:a", "-t", "12", "-c:v", "mpeg4", "-q:v", "6", "-c:a", "aac", "-b:a", "128k", "-program", "program_num=1:st=0:st=1", "-program", "program_num=2:st=1", shared]);
   assert.equal(said(shared).split("\n").filter((line) => /^\s*Stream #0:1\S*: Audio: /.test(line)).length, 2, said(shared));
   const out = at("shared-sound-fit");
   const run = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", shared, "--video-sound", "keep", "--out", out]);
   assert.equal(run.status, 0, run.stderr);
-  assert.doesNotMatch(run.stdout, /sound streams/);
-  assert.deepEqual(cuesOf(out).warnings.filter((note) => /sound streams/.test(note)), []);
-  assert.doesNotMatch(fs.readFileSync(path.join(out, "FIT.md"), "utf8"), /sound streams/);
+  assert.doesNotMatch(run.stdout, /sound track/);
+  assert.deepEqual(cuesOf(out).warnings.filter((note) => /sound track/.test(note)), []);
+  assert.doesNotMatch(fs.readFileSync(path.join(out, "FIT.md"), "utf8"), /sound track/);
   assert.equal(cuesOf(out).video.sound, "keep");
 });
 
@@ -2448,7 +2448,7 @@ test("a whole video is read as the video it is whatever its name, a folder on it
     const run = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", video, "--video-sound", "keep", "--out", out]);
     assert.equal(run.status, 0, `${video}: ${run.stderr}`);
     assert.ok(run.stdout.includes(`video.mp4 is ${path.basename(video).replace(/\n/g, "?")} with the music and its own sound`), `${video}: ${run.stdout}`);
-    assert.doesNotMatch(run.stdout, /sound streams|subtitle stream/, video);
+    assert.doesNotMatch(run.stdout, /sound track|subtitle stream/, video);
     assert.deepEqual(packets(path.join(out, "video.mp4")), packets(whole), video);
     assert.equal(cuesOf(out).video.sound, "keep", video);
   }

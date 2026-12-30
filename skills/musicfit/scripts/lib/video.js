@@ -13,8 +13,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { RATE, run, decode, gone, where, opening, reason, quoted } = require("./audio");
-const { blocks } = require("./breathe");
+const { RATE, run, gone, where, opening, reason, quoted } = require("./audio");
 const { damaged, boxes, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 const { writerOf } = require("./matroska");
 
@@ -40,26 +39,35 @@ const MARK = /^musicfit \S+: a fitted track laid under this picture$/;
 
 // What framecrc says of the streams it was given in the head of what it
 // wrote, `crc`: by each stream's number there its kind (audio, video or
-// subtitle), its codec, and a picture's size. All of it is ffmpeg's own
-// words and numbers. The streams and the tags ffmpeg lists of an input on
+// subtitle), its codec, a picture's size and a sound's channels. All of it is
+// ffmpeg's own words and numbers. The streams and the tags ffmpeg lists of an input on
 // stderr are not read: it prints a tag's key and a file's name as they are,
 // so one that holds a line break made a line that read as a stream's, as a
 // tag's or as the end of the list, and a whole video was refused as damaged,
 // or lost its own sound.
 function headOf(crc) {
   const head = new Map();
-  for (const [, key, number, value] of crc.matchAll(/^#(media_type|codec_id|dimensions) (\d+): (.*)$/gm)) head.set(Number(number), { ...head.get(Number(number)), [key]: value });
+  for (const [, key, number, value] of crc.matchAll(/^#(media_type|codec_id|dimensions|channel_layout_name) (\d+): (.*)$/gm)) head.set(Number(number), { ...head.get(Number(number)), [key]: value });
   return [...head.values()];
 }
 
-// The codecs of the sound streams and of the subtitle streams of the video
-// that `input` opens (see opening() in audio.js), each in the order of its
-// kind, and whether it holds a second picture track (`more`). framecrc is given them beside the picture, and no packet of any
+// How many channels a layout has by ffmpeg's name of it, "mono", "5.1(side)" or
+// "4 channels (FL+FR+BL+BR)", or 0 for a name that does not say.
+function channelsIn(layout = "") {
+  if (layout === "mono" || layout === "stereo") return layout === "mono" ? 1 : 2;
+  const [, count, more] = /^(\d+)(?: channels|((?:\.\d+)+))/.exec(layout) || [null, "0"];
+  return (more || "").split(".").reduce((sum, n) => sum + Number(n), Number(count));
+}
+
+// The sound streams, each with its codec and its channels, and the codecs of the
+// subtitle streams of the video that `input` opens (see opening() in audio.js),
+// each in the order of its kind, and whether it holds a second picture track
+// (`more`). framecrc is given them beside the picture, and no packet of any
 // (-fs 1), from past the end of the video (-ss), as ffmpeg 8 else reads on
 // to the first line of a subtitle, however late it comes. It takes no sound
 // whose sample rate ffmpeg does not know, as one that starts late in an
 // MPEG-TS: then each stream is asked for alone, and one it does not take is
-// there all the same, its codec unknown.
+// there all the same, its codec and its channels not said.
 const STREAMS_MOST = 64;
 const PAST_ANY = "1000000";
 async function beside(input) {
@@ -69,23 +77,24 @@ async function beside(input) {
     return null;
   };
   const all = await heads("0:V", "0:a?", "0:s?").catch(failed);
-  const codecs = (kind) => all.filter((stream) => stream.media_type === kind).map((stream) => stream.codec_id);
-  if (all) return { sounds: codecs("audio"), subtitles: codecs("subtitle"), more: codecs("video").length > 1 };
+  const soundOf = (stream) => ({ codec: stream.codec_id, channels: channelsIn(stream.channel_layout_name) });
+  const kind = (name) => all.filter((stream) => stream.media_type === name);
+  if (all) return { sounds: kind("audio").map(soundOf), subtitles: kind("subtitle").map((stream) => stream.codec_id), more: kind("video").length > 1 };
   const each = async (kind) => {
     const found = [];
     while (found.length < STREAMS_MOST) {
-      let codec = "unknown";
+      let stream = { codec_id: "not said" };
       try {
-        codec = (await heads(`0:${kind}:${found.length}`))[0].codec_id;
+        stream = (await heads(`0:${kind}:${found.length}`))[0] || stream;
       } catch (err) {
         failed(err);
         if (noStream(ownLines(err.said, input[input.length - 1]))) break;
       }
-      found.push(codec);
+      found.push(stream);
     }
     return found;
   };
-  return { sounds: await each("a"), subtitles: await each("s"), more: (await each("V")).length > 1 };
+  return { sounds: (await each("a")).map(soundOf), subtitles: (await each("s")).map((stream) => stream.codec_id), more: (await each("V")).length > 1 };
 }
 
 // Whether any track of sound holds something. A file can mark none of a
@@ -201,8 +210,8 @@ function unread(file, said, layout) {
 }
 
 // The video's picture as its packets give it: how long it is, its frames,
-// its frame rate and whether that holds steady, the codec of its picture
-// and of its first sound stream, how many sound and subtitle streams it has,
+// its frame rate and whether that holds steady, the codec of its picture,
+// its sound streams (see beside()), how many subtitle streams it has,
 // and whether musicfit made it. One frame is copied into
 // an MP4 too, into a pipe, to see that an MP4 holds the picture as it is.
 // Refused with the reason when the video cannot be read, is cut short or
@@ -365,8 +374,7 @@ async function probe(file) {
     fps: constant && span > 0 ? nominal(places / span) : frames / seconds,
     constant,
     picture: picture.codec_id,
-    sound: sounds[0] || null,
-    sounds: sounds.length,
+    sounds,
     subtitles: subtitles.length,
     made: MARK.test(comment.trim()),
   };
@@ -439,29 +447,6 @@ const PAST = 2;
 // in words: as many seconds while they stop short of where the read stops,
 // else more than a second.
 const pastEnd = (over) => (over < PAST - 0.5 ? `${over.toFixed(2)} s` : "more than a second");
-
-// The video's own sound on its timeline from `start`, where its picture
-// starts, as { L, R } exactly `n` samples long, and how many seconds of it
-// ran past that and were cut (see pastEnd()); null when it has none.
-// `stream` is which of its sound streams, from 0.
-async function ownSound(file, n, start, stream = 0) {
-  let x;
-  try {
-    x = await decode(file, { rate: RATE, channels: 2, from: start, most: n / RATE + PAST, stream });
-  } catch (err) {
-    if (err.noAudio) return null;
-    throw err;
-  }
-  const L = new Float32Array(n);
-  const R = new Float32Array(n);
-  await blocks(0, Math.min(n, x.length / 2), (from, to) => {
-    for (let i = from; i < to; i++) {
-      L[i] = x[2 * i];
-      R[i] = x[2 * i + 1];
-    }
-  });
-  return { L, R, over: Math.max(0, x.length / 2 - n) / RATE };
-}
 
 // The sound as AAC in an .m4a of its own, to be measured as a player hears
 // it before the picture is copied over it once. At 256 kb/s: at 192 the
@@ -544,4 +529,4 @@ async function mux(file, sound, out, { picture, comment, start, stands = null, o
   if (why) throw new Error(`The video.mp4 this run wrote cannot be read back (${why}), so it was not put in place`);
 }
 
-module.exports = { probe, unread, fits, ownSound, pastEnd, encodeAac, mux, mark, fpsText, PAST, LENGTH_LEAST, LENGTH_MOST };
+module.exports = { probe, beside, channelsIn, lengthIn, unread, fits, pastEnd, encodeAac, mux, mark, fpsText, PAST, LENGTH_LEAST, LENGTH_MOST };

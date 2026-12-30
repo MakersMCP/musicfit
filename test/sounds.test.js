@@ -1,0 +1,348 @@
+"use strict";
+
+// A video with more than one sound track, as a Mac's recorder writes the
+// computer's own sound on one and the microphone on another: which of them are in
+// video.mp4, in mix.wav and in fitted.wav, alone or as one, and what the notes say
+// of it. tracks.test.js holds the rule.
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const test = require("node:test");
+const { writeWav } = require("./synth");
+const { dir } = require("./helpers");
+
+const LIB = path.resolve(__dirname, "../skills/musicfit/scripts/lib");
+const CLI = path.resolve(LIB, "../musicfit.js");
+const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
+const { decode } = require(path.join(LIB, "audio"));
+const { heardIn, decodeHeard } = require(path.join(LIB, "sounds"));
+const { readObject, build, parse } = require(CLI);
+const at = (name) => path.join(dir, name);
+
+function ffmpeg(args) {
+  const run = spawnSync(FFMPEG, ["-hide_banner", "-nostdin", "-v", "error", "-y", ...args], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+}
+
+// The computer's sound, quiet and in stereo, and a voice of one channel at another
+// rate: [hertz, peak, channels, rate]. The same two with nothing to hear in them.
+const SYSTEM = [300, 0.03, 2, 48000];
+const VOICE = [1000, 0.25, 1, 44100];
+const mute = ([hz, , channels, rate]) => [hz, 0, channels, rate];
+
+// Music far over both, a stroke on every beat, so that what is heard of the two is
+// theirs.
+const song = () => {
+  const file = at("song.wav");
+  if (!fs.existsSync(file)) {
+    const x = new Float32Array(12 * 48000).map((_, i) => 0.3 * Math.sin((2 * Math.PI * 6000 * i) / 48000) * Math.exp(-12 * ((i / 48000) % 0.5)));
+    writeWav(file, { rate: 48000, L: x, R: x });
+  }
+  return file;
+};
+
+// A video of 4 seconds with two sound tracks. `on` says which a player has on, `begins`
+// and `lasts` when the second is there, `together` false makes one stand for the other,
+// and `jump` is how many seconds the second one's times jump at 2, or those of each.
+function two(name, { sounds = [SYSTEM, VOICE], on = [true, true], begins = 0, lasts = 4, together = true, jump = 0 } = {}) {
+  const file = at(name);
+  const sound = ([hz, peak, channels, rate], d, late = 0) => [...(late ? ["-itsoffset", String(late)] : []), "-f", "lavfi", "-i", `aevalsrc=${Array.from({ length: channels }, () => `${peak}*sin(2*PI*${hz}*t)`).join("|")}:s=${rate}:d=${d}`];
+  ffmpeg([
+    "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=4", ...sound(sounds[0], 4), ...sound(sounds[1], lasts, begins), "-map", "0:v", "-map", "1:a", "-map", "2:a",
+    "-c:v", "mpeg4", "-q:v", "6", ...[jump].flat().flatMap((by, n, { length }) => (by ? [`-filter:a:${length > 1 ? n : 1}`, `asetpts='PTS+gte(T,2)*${by}/TB'`] : [])), "-c:a", "aac", "-b:a", "160k", "-disposition:a:0", on[0] ? "default" : "0", "-disposition:a:1", on[1] ? "default" : "0", file,
+  ]);
+  if (!together) {
+    const bytes = fs.readFileSync(file);
+    for (let from = bytes.indexOf("tkhd"); from >= 0; from = bytes.indexOf("tkhd", from + 4)) bytes.writeInt16BE(7, from + 38);
+    fs.writeFileSync(file, bytes);
+  }
+  return file;
+}
+
+// How loud a tone is in a file between two of its seconds, on one side of it.
+const samples = new Map();
+function level(file, [hz], from = 0.3, to = 3.2, side = 0) {
+  if (!samples.has(file)) {
+    const r = spawnSync(FFMPEG, ["-nostdin", "-v", "error", "-i", file, "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "f32le", "-"], { maxBuffer: 1 << 28 });
+    assert.equal(r.status, 0, String(r.stderr));
+    samples.set(file, new Float32Array(new Uint8Array(r.stdout).buffer));
+  }
+  const x = samples.get(file);
+  let [s, c] = [0, 0];
+  for (let i = Math.round(from * 48000); i < Math.round(to * 48000); i++) {
+    const w = (2 * Math.PI * hz * i) / 48000;
+    s += (x[2 * i + side] || 0) * Math.sin(w);
+    c += (x[2 * i + side] || 0) * Math.cos(w);
+  }
+  return (2 * Math.hypot(s, c)) / Math.round((to - from) * 48000);
+}
+const db = (x) => 20 * Math.log10(x);
+// The voice is that much louder than the other in the videos.
+const APART = db(VOICE[1] / SYSTEM[1]);
+const both = (file, from, to) => {
+  for (const side of [0, 1]) {
+    const apart = db(level(file, VOICE, from, to, side) / level(file, SYSTEM, from, to, side));
+    assert.ok(Math.abs(apart - APART) < 0.7, `the voice is ${apart.toFixed(2)} dB over the other, not ${APART.toFixed(2)}`);
+  }
+};
+const alone = (file, one, other) => assert.ok(db(level(file, one) / level(file, other)) > 40, `the other tone is ${db(level(file, one) / level(file, other)).toFixed(1)} dB under it`);
+
+const cli = (args, env = {}) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", env: { ...process.env, ...env } });
+let runs = 0;
+// A run that ends well: its folder, and the notes on sound tracks, which FIT.md has too.
+function run(track, args, env) {
+  const out = at(`out-${++runs}`);
+  const r = cli([track, "--json", "--out", out, ...args], env);
+  assert.equal(r.status, 0, r.stderr);
+  const notes = JSON.parse(r.stdout).warnings.filter((note) => /sound (track|stream)/i.test(note));
+  const fit = fs.readFileSync(path.join(out, "FIT.md"), "utf8");
+  for (const note of notes) assert.ok(fit.includes(note), note);
+  return { out, notes, video: path.join(out, "video.mp4"), mix: path.join(out, "mix.wav"), fitted: path.join(out, "fitted.wav") };
+}
+const under = (video, more = [], env) => run(song(), ["--length", "4", "--video", video, "--video-sound", "voice", ...more], env);
+const refused = (args, words, status = 1) => {
+  const r = cli([song(), "--length", "4", "--out", at("refused"), ...args]);
+  assert.equal(r.status, status, r.stdout + r.stderr);
+  assert.equal(r.stderr.split("\n").find((line) => line.startsWith("musicfit: ")), `musicfit: ${words}`);
+  assert.ok(!fs.existsSync(at("refused")));
+};
+
+test("two sound tracks a player plays together are both under the video, as loud beside each other as in it", () => {
+  const video = two("both.mp4");
+  const { video: made, notes } = under(video);
+  both(made);
+  assert.equal(notes.length, 1);
+  const said = /^The video has 2 sound tracks, and both play together: 1 \(stereo, (-\d+\.\d) LUFS\) and 2 \(mono, (-\d+\.\d) LUFS\)\. video\.mp4 has them as one\. For one alone give its number, as --sound-tracks 2\.$/.exec(notes[0]);
+  assert.ok(said, notes[0]);
+  assert.ok(Math.abs(Number(said[2]) - Number(said[1]) - APART) < 1.5, notes[0]);
+  // Also where the video is the voice as well, and its sound is laid in once.
+  const voiced = run(song(), ["--length", "4", "--video", video, "--voice", video]);
+  both(voiced.video);
+  both(voiced.mix);
+  assert.deepEqual(voiced.notes, notes);
+  // With its sound left out nothing is read of it, and nothing said.
+  assert.deepEqual(run(song(), ["--length", "4", "--video", video, "--video-sound", "drop"]).notes, []);
+});
+
+test("a track that is off, or that stands for another one, is left out, and --sound-tracks takes any of them", () => {
+  for (const [name, more] of [["off.mp4", { on: [true, false] }], ["instead.mov", { together: false }]]) {
+    const video = two(name, more);
+    const plain = under(video);
+    alone(plain.video, SYSTEM, VOICE);
+    assert.deepEqual(plain.notes, ["The video has 2 sound tracks, and video.mp4 has one of them, 1 (stereo). For another give its number, as --sound-tracks 2, or --sound-tracks 1,2 for two as one."]);
+    const second = under(video, ["--sound-tracks", "2"]);
+    alone(second.video, VOICE, SYSTEM);
+    assert.deepEqual(second.notes, ["video.mp4 has the video's sound track 2 (mono), as --sound-tracks says."]);
+    const asked = under(video, ["--sound-tracks", "2,1"]);
+    both(asked.video);
+    assert.match(asked.notes[0], /^video\.mp4 has the video's sound tracks 1 \(stereo, -\d+\.\d LUFS\) and 2 \(mono, -\d+\.\d LUFS\) as one, as --sound-tracks says\.$/);
+  }
+  const { video, notes } = under(two("second-on.mp4", { on: [false, true] }));
+  alone(video, VOICE, SYSTEM);
+  assert.match(notes[0], /and video\.mp4 has one of them, 2 \(mono\)\. For another give its number, as --sound-tracks 1,/);
+});
+
+test("a voice that begins later than the picture is heard there, and one that goes on past it is cut at its end", () => {
+  const later = two("later.mp4", { begins: 2 });
+  // The same with all of it a second late on the file's own clock.
+  const late = at("late.mov");
+  ffmpeg(["-itsoffset", "1", "-i", later, "-map", "0", "-c", "copy", late]);
+  for (const file of [late, later]) {
+    const { video } = under(file);
+    assert.ok(db(level(video, SYSTEM, 0.3, 1.8) / level(video, VOICE, 0.3, 1.8)) > 30, "the voice is there before it begins");
+    both(video, 2.3, 3.2);
+  }
+  const { out } = under(later);
+  const { warnings } = JSON.parse(fs.readFileSync(path.join(out, "cues.json"), "utf8"));
+  assert.ok(warnings.includes("later.mp4's own sound runs more than a second past the end and was cut there."), warnings.join("\n"));
+});
+
+test("a track in which nothing is heard is left out beside another one, which is read as if it were alone", async () => {
+  const { heardIn, decodeHeard } = require(path.join(LIB, "sounds"));
+  for (const [name, sounds, words] of [
+    ["silent-second.mp4", [SYSTEM, mute(VOICE)], /both play together: 1 \(stereo, -\d+\.\d LUFS\) and 2 \(mono, silent\)\. video\.mp4 has them as one\. For one alone give its number, as --sound-tracks 1\.$/],
+    ["silent-first.mp4", [mute(SYSTEM), VOICE], /both play together: 1 \(stereo, silent\) and 2 \(mono, -\d+\.\d LUFS\)\. video\.mp4 has them as one\. For one alone give its number, as --sound-tracks 2\.$/],
+  ]) {
+    const video = two(name, { sounds });
+    const { video: made, notes } = under(video);
+    const stream = sounds[1] === VOICE ? 1 : 0;
+    assert.ok(level(made, stream ? VOICE : SYSTEM) > 0.005, name);
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], words);
+    for (const how of [{ rate: 48000, channels: 2 }, { rate: 48000, channels: 2, from: 0.5, most: 2 }]) {
+      assert.deepEqual(await decodeHeard(video, await heardIn(video), how), await decode(video, { ...how, stream }), name);
+    }
+  }
+  // Where none of them is heard there is nothing of its own to ask about.
+  const quiet = run(song(), ["--length", "4", "--video", two("silent-both.mp4", { sounds: [mute(SYSTEM), mute(VOICE)] })]);
+  assert.match(quiet.notes[0], /1 \(stereo, silent\) and 2 \(mono, silent\)/);
+});
+
+test("a file that says nothing of its tracks gives the first, and both where --sound-tracks asks", () => {
+  const video = two("two.mkv");
+  const first = under(video);
+  alone(first.video, SYSTEM, VOICE);
+  assert.match(first.notes[0], /^The video has 2 sound tracks, and video\.mp4 has one of them, 1 \(stereo\)\. /);
+  both(under(video, ["--sound-tracks", "1,2"]).video);
+  alone(under(video, ["--sound-tracks", "2"]).video, VOICE, SYSTEM);
+});
+
+test("a run whose sound would be nothing while a track that is not played has some is refused by that one's number, and --sound-tracks or drop lets it go on", () => {
+  const video = two("silent-on.mp4", { sounds: [mute(SYSTEM), VOICE], on: [true, false] });
+  for (const how of [[], ["--video-sound", "keep"], ["--video-sound", "voice"]]) refused(["--video", video, ...how], "silent-on.mp4 has 2 sound tracks, and 1 (stereo) is silent or nearly so, while 2 (mono) plays for 4.0 of its 4.0 s: give --sound-tracks 2 to take that one, or --video-sound drop to go on without it");
+  assert.ok(level(under(video, ["--sound-tracks", "2"]).video, VOICE) > 0.05);
+  assert.deepEqual(under(video, ["--sound-tracks", "1"]).notes, ["video.mp4 has the video's sound track 1 (stereo), as --sound-tracks says."]);
+});
+
+test("a track that holds nothing is said to, and the others are read", () => {
+  const video = at("hollow.mkv");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=4", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo,atrim=end_sample=0", "-f", "lavfi", "-i", "sine=f=1000:r=44100:d=4", "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg4", "-q:v", "6", "-c:a", "aac", video]);
+  const { video: made, notes } = under(video, ["--sound-tracks", "1,2"]);
+  assert.ok(level(made, VOICE) > 0.05);
+  assert.deepEqual(notes, ["Sound track 1 of the video holds nothing.", "video.mp4 has the video's sound track 2 (mono), as --sound-tracks says."]);
+  // One that begins after all that is read of the file holds something still.
+  const after = run(song(), ["--length", "1", "--voice", two("after.mp4", { begins: 5, lasts: 1 })]);
+  assert.deepEqual(after.notes.map((note) => note.replace(/-\d+\.\d/, "-")), ["The voice file has 2 sound tracks, and both play together: 1 (stereo, - LUFS) and 2 (mono, silent). mix.wav has them as one. For one alone give its number, as --sound-tracks 1."]);
+  // An MP4 as a recorder leaves it that opened both and got the voice alone.
+  const recorded = at("hollow.mp4");
+  ffmpeg(["-i", video, "-map", "0", "-c", "copy", "-disposition:a", "default", "-movflags", "+empty_moov+frag_keyframe", recorded]);
+  const by = under(recorded);
+  assert.ok(level(by.video, VOICE) > 0.05);
+  assert.deepEqual(by.notes, ["Sound track 1 of the video holds nothing.", "The video has 2 sound tracks, and video.mp4 has one of them, 2 (mono)."]);
+  const voiced = run(song(), ["--length", "4", "--voice", recorded]);
+  assert.ok(level(voiced.mix, VOICE) > 0.05);
+  assert.deepEqual(voiced.notes, ["Sound track 1 of the voice file holds nothing.", "The voice file has 2 sound tracks, and mix.wav has one of them, 2 (mono)."]);
+});
+
+test("a track this ffmpeg does not read, as an iPhone's second one, is not counted, and is refused where it is asked for", () => {
+  // One of a form ffmpeg has no name for, and one it names and has no decoder for,
+  // which is MPEG-H here, as every ffmpeg names that.
+  for (const [name, form] of [["phone.mov", "zqzq"], ["named.mov", "mhm1"]]) {
+    const video = two(name);
+    const bytes = fs.readFileSync(video);
+    const second = bytes.lastIndexOf("stsd");
+    for (const [old, put] of [["mp4a", form], ["esds", "zqzq"]]) for (let from = bytes.indexOf(old, second); from >= 0; from = bytes.indexOf(old, from + 4)) bytes.write(put, from, "latin1");
+    fs.writeFileSync(video, bytes);
+    const plain = under(video);
+    alone(plain.video, SYSTEM, VOICE);
+    assert.deepEqual(plain.notes, []);
+    const voiced = run(song(), ["--length", "4", "--voice", video]);
+    alone(voiced.mix, SYSTEM, VOICE);
+    assert.deepEqual(voiced.notes, []);
+    refused(["--video", video, "--sound-tracks", "1,2"], `--sound-tracks asks for 2, which this ffmpeg does not read in ${name}`);
+  }
+});
+
+test("a track is heard whose sound begins far into the file, one of a form few files have and a voice of one channel in an MPEG-TS", () => {
+  // DTS behind more of the picture than ffmpeg looks at as it opens the file.
+  const dts = at("late-dts.mp4");
+  ffmpeg([
+    "-f", "lavfi", "-i", "testsrc2=s=640x640:r=30:d=4,noise=alls=80:allf=t:all_seed=5", "-f", "lavfi", "-i", "sine=f=300:r=48000:d=4", "-itsoffset", "3", "-f", "lavfi", "-i", "sine=f=1000:r=48000:d=1",
+    "-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-q:v", "1", "-c:a:0", "aac", "-c:a:1", "dca", "-strict", "-2", "-disposition:a", "default", dts,
+  ]);
+  const { video, notes } = under(dts);
+  assert.ok(level(video, VOICE, 3.2, 3.8) > 0.03, String(level(video, VOICE, 3.2, 3.8)));
+  assert.match(notes[0], /both play together: 1 \(mono, -\d+\.\d LUFS\) and 2 \(mono, -\d+\.\d LUFS\)/);
+  // The voice of the other is as loud beside the computer's sound as it is anywhere.
+  const ts = at("late.ts");
+  ffmpeg(["-i", dts, "-i", two("late-ts.mp4", { begins: 2, lasts: 2 }), "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "8", "-pix_fmt", "yuv420p", "-c:a", "copy", ts]);
+  both(under(ts, ["--sound-tracks", "1,2"]).video, 2.3, 3.2);
+});
+
+test("a voice and a track that are videos of several sound tracks go by the same rule, each track in its place, and --sound-tracks is about the voice where there is no video, and else about the track", () => {
+  // Both begin late, the second two seconds after the first: the file's sound
+  // begins where its first one does.
+  const file = at("late-both.mp4");
+  ffmpeg(["-itsoffset", "1", "-i", two("later-voice.mp4", { begins: 2 }), "-map", "0:a", "-c", "copy", "-disposition:a", "default", file]);
+  const voice = run(song(), ["--length", "4", "--voice", file]);
+  assert.ok(db(level(voice.mix, SYSTEM, 0.3, 1.8) / level(voice.mix, VOICE, 0.3, 1.8)) > 30, "the voice is there before it begins");
+  both(voice.mix, 2.3, 3.2);
+  assert.match(voice.notes[0], /^The voice file has 2 sound tracks, and both play together: 1 \(stereo, -\d+\.\d LUFS\) and 2 \(mono, -\d+\.\d LUFS\)\. mix\.wav has them as one\. For one alone give its number, as --sound-tracks 2\.$/);
+  alone(run(song(), ["--length", "4", "--voice", file, "--sound-tracks", "1"]).mix, SYSTEM, VOICE);
+  // With a video the option is about that one, and the note names it for no other file.
+  const beside = run(song(), ["--length", "4", "--voice", file, "--video", two("two-more.mp4"), "--video-sound", "voice", "--sound-tracks", "1"]);
+  assert.deepEqual(beside.notes.map((note) => note.replace(/-\d+\.\d/g, "-")), ["video.mp4 has the video's sound track 1 (stereo), as --sound-tracks says.", "The voice file has 2 sound tracks, and both play together: 1 (stereo, - LUFS) and 2 (mono, - LUFS). mix.wav has them as one."]);
+
+  // A track of music and a tone beside it.
+  const music = at("music.mov");
+  ffmpeg(["-i", song(), "-f", "lavfi", "-i", "aevalsrc=0.25*sin(2*PI*1000*t):s=44100:d=12", "-map", "0:a", "-map", "1:a", "-c:a", "aac", "-b:a", "160k", "-disposition:a", "default", music]);
+  const [STROKES] = [[6000]];
+  const track = run(music, ["--length", "4"]);
+  assert.ok(level(track.fitted, VOICE) > 0.05 && level(track.fitted, STROKES) > 0.01);
+  assert.match(track.notes[0], /^The track file has 2 sound tracks, and both play together: .* fitted\.wav has them as one\. /);
+  const first = run(music, ["--length", "4", "--sound-tracks", "1"]);
+  assert.ok(level(first.fitted, VOICE) < 0.001 && level(first.fitted, STROKES) > 0.01);
+  assert.match(run(music, ["--analyze"]).notes[0], / musicfit read them as one\. /);
+});
+
+test("no silence of that length is held for a track whose times jump, as in a damaged file: read to its end it goes on where it was, and one that begins long after the others is not heard, which a note says", async () => {
+  // By hours, by the minutes a computer slept, and both of them by that.
+  for (const [name, jump] of [["jump.mp4", 7200], ["jump-11.mp4", 660], ["jumps.mp4", [660, 660]]]) both(run(song(), ["--length", "4", "--voice", two(name, { jump })]).mix, 2.3, 3.2);
+  const read = async (file) => {
+    samples.set(file, await decodeHeard(file, await heardIn(file), { rate: 48000, channels: 2 }));
+    return samples.get(file).length / 96_000;
+  };
+  for (const name of ["jump-11.mp4", "jumps.mp4"]) {
+    const held = await read(at(name));
+    assert.ok(Math.abs(held - 4) < 0.1, `${name}: ${held} s held`);
+  }
+  // Under a video it is where its times say, which is past the end.
+  const fitted = under(at("jump-11.mp4"));
+  both(fitted.video, 0.3, 1.7);
+  assert.ok(level(fitted.video, VOICE, 2.3, 3.2) < 0.001);
+  // One that waits for eleven minutes while another goes on is in its place.
+  const waits = at("waits.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "aevalsrc=0.03*sin(2*PI*300*t):s=8000:d=680", "-f", "lavfi", "-i", "aevalsrc=0.25*sin(2*PI*1000*t):s=8000:d=4", "-map", "0:a", "-map", "1:a", "-filter:a:1", "asetpts='PTS+gte(T,2)*660/TB'", "-c:a", "aac", "-b:a", "24k", "-disposition:a", "default", waits]);
+  const long = await read(waits);
+  assert.ok(Math.abs(long - 680) < 0.3, `${long} s`);
+  assert.ok(level(waits, VOICE, 0.3, 1.7) > 0.1 && level(waits, VOICE, 2.3, 3.2) < 0.001 && level(waits, VOICE, 662.3, 663.5) > 0.1);
+  for (const [name, more] of [["hours-late.mp4", { begins: 7200 }], ["minutes-late.mp4", { begins: 660 }]]) {
+    const late = run(song(), ["--length", "4", "--voice", two(name, more)]);
+    alone(late.mix, SYSTEM, VOICE);
+    assert.deepEqual(late.notes, ["Sound track 2 of the voice file begins long after the rest of it, as in a damaged file, and is not heard. For it alone give its number, as --sound-tracks 2.", "The voice file has 2 sound tracks, and mix.wav has one of them, 1 (stereo)."]);
+  }
+  alone(run(song(), ["--length", "4", "--voice", at("minutes-late.mp4"), "--sound-tracks", "2"]).mix, VOICE, SYSTEM);
+});
+
+test("a sound shorter than the four tenths of a second a meter reads at a time is not taken for silence, wherever in a tenth it ends", () => {
+  for (const [name, begins, lasts] of [["chime", 0, 0.2], ["click", 1.5, 0.2], ["tick", 1.52, 0.05]]) {
+    const { video, notes } = under(two(`${name}.mp4`, { begins, lasts }));
+    assert.ok(level(video, VOICE, begins + 0.01, begins + 0.04) > 0.1, name);
+    assert.match(notes[0], /: 1 \(stereo, -\d+\.\d LUFS\) and 2 \(mono, -\d+\.\d LUFS\)\. video\.mp4 has them as one\./, name);
+  }
+});
+
+test("a video, a voice and a track with one sound track are read by the same calls of ffmpeg as before", { skip: process.platform === "win32" ? "the stand-in is a shell script" : false }, () => {
+  const film = at("one.mp4");
+  ffmpeg(["-i", two("for-one.mp4"), "-map", "0:v", "-map", "0:a:1", "-c", "copy", film]);
+  const talk = at("talk.mov");
+  ffmpeg(["-i", film, "-map", "0:a", "-c", "copy", talk]);
+  const state = at("calls");
+  under(film, ["--voice", talk], { FFMPEG_PATH: path.join(__dirname, "fixtures", "argslog", "ffmpeg"), MUSICFIT_TEST_STATE: state });
+  const calls = fs.readFileSync(state, "utf8").split("\n").map((line) => line.replace(/^.*?-hide_banner -nostdin /, ""));
+  const reads = calls.filter((line) => /-f f32le pipe:1/.test(line)).sort();
+  const plain = (format, file, rate, channels) => `-v error -f ${format} -i ${file} -map 0:a:0 -vn -ac ${channels} -ar ${rate} -f f32le pipe:1`;
+  assert.deepEqual(reads, [`-v error -copyts -f mov -i ${film} -map 0:a:0 -vn -af atrim=end=6.000000,asetpts=PTS-round(0.000000/TB),aresample=48000:async=1:first_pts=0 -ac 2 -ar 48000 -f f32le pipe:1`, plain("mov", talk, 48000, 2), plain("wav", song(), 48000, 2), plain("wav", song(), require(path.join(LIB, "analyze")).RATE, 1)].sort());
+  // Of the voice and of the track nothing else is asked.
+  assert.equal(calls.filter((line) => line.includes(talk)).length, 1);
+  assert.equal(calls.filter((line) => line.includes(song())).length, 2);
+});
+
+test("--sound-tracks is refused where it names no track the video has, before any work", () => {
+  const video = two("few.mp4");
+  const dumb = at("dumb.mp4");
+  ffmpeg(["-i", video, "-map", "0:v", "-c", "copy", dumb]);
+  const usage = "--sound-tracks takes the numbers of the video's sound tracks, counted from 1, such as 2 or 1,2";
+  for (const given of ["mic", "0", 0, 1.5, "1-2", "1,,2", [], ["1", null], true, { a: 1 }, 100, `1${" ".repeat(200)}`]) assert.throws(() => build(readObject({ track: "a.wav", length: 4, "sound-tracks": given })), { message: usage }, JSON.stringify(given));
+  assert.throws(() => build(readObject({ track: "a.wav", length: 4, "sound-tracks": "" })), { message: "--sound-tracks needs a value" });
+  for (const given of [" 2, 1", [2, 1], ["1", 2]]) assert.deepEqual(build(readObject({ track: "a.wav", length: 4, "sound-tracks": given })).soundTracks, [0, 1]);
+  assert.deepEqual(build(readObject({ track: "a.wav", length: 4, "sound-tracks": 2 })), parse(["a.wav", "--length", "4", "--sound-tracks", "2"]));
+  refused(["--video", video, "--sound-tracks", "mic"], usage, 2);
+  refused(["--video", video, "--sound-tracks", "3"], "--sound-tracks asks for 3, and few.mp4 has 2 sound tracks");
+  refused(["--video", video, "--sound-tracks", "1,3,4"], "--sound-tracks asks for 3 and 4, and few.mp4 has 2 sound tracks");
+  refused(["--video", dumb, "--sound-tracks", "1"], "--sound-tracks asks for 1, and dumb.mp4 has no sound track");
+  refused(["--voice", video, "--sound-tracks", "3"], "--sound-tracks asks for 3, and few.mp4 has 2 sound tracks");
+  refused(["--sound-tracks", "2"], "--sound-tracks asks for 2, and song.wav has one sound track");
+});
