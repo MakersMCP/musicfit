@@ -238,7 +238,8 @@ test("a voice that begins later than the picture is heard there, and one that go
   }
   const { out } = under(later);
   const { warnings } = JSON.parse(fs.readFileSync(path.join(out, "cues.json"), "utf8"));
-  assert.ok(warnings.some((one) => /^later\.mp4's own sound runs more than a second past the end and was cut there\. With --length (?:5\.9\d+|6) its last picture stands until that sound is over, and nothing of it is cut\.$/.test(one)), warnings.join("\n"));
+  // To 6 s, or to the end of the last packet of its AAC, as an MP4 ffmpeg 9.1 wrote says.
+  assert.ok(warnings.some((one) => /^later\.mp4's own sound runs more than a second past the end and was cut there\. With --length (?:5\.9\d+|6(?:\.0[0-4]\d?)?) its last picture stands until that sound is over, and nothing of it is cut\.$/.test(one)), warnings.join("\n"));
 });
 
 test("a track in which nothing is heard is left out beside another one, which is read as if it were alone", async () => {

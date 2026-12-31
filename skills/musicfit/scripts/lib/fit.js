@@ -240,7 +240,7 @@ async function readVideo(track, o) {
   const till = laid && past > RUNS_ON[0] / 2 && past < 2 * RUNS_ON[1] ? await runsOn(picture, await heardIn(o.video, o.soundTracks || null, picture.sounds)) : 0;
   const longer = { ...picture, seconds: till, stands: picture.final };
   if (till && Math.abs(till - o.length) < past && within(longer, o.length)) {
-    o.warnings.push(`${picture.name}'s picture ends at ${picture.seconds.toFixed(2)} s and its own sound runs on to ${till.toFixed(2)} s: its last picture stands to there in video.mp4.`);
+    o.warnings.push(`${picture.name}'s picture ends at ${picture.seconds.toFixed(2)} s and its own sound runs on to ${till.toFixed(2)} s: its last picture stands to there.`);
     picture = longer;
   } else fits(picture, o.length, o.fps, till);
   if (adopted && !picture.constant) o.warnings.push(`${picture.name} has no steady frame rate, so the frames in cues.json count at its average, ${fpsText(o.fps)} fps.`);
@@ -574,7 +574,8 @@ async function make(track, options, run, video, writes) {
     if (places) await cameOut(places, under, music);
     const { at: m4a, m: level } = await aac(under, (round) => run.scratch(`sound.m4a.${round}.m4a`), options.lufs, { limit: limited });
     under = null;
-    await mux(options.video, m4a, run.file("video.mp4"), { picture: picture.picture, comment: mark(version), start: picture.start, stands: picture.stands, brief: picture.brief, over: picture.over, seconds: picture.seconds, past: picture.past });
+    const stays = await mux(options.video, m4a, run.file("video.mp4"), { picture: picture.picture, comment: mark(version), start: picture.start, stands: picture.stands, brief: picture.brief, over: picture.over, seconds: picture.seconds, past: picture.past });
+    if (!stays) options.warnings.push("This ffmpeg has no way to write into video.mp4 how long the last picture stands: Chrome shows it until the sound is over, and another player may not.");
     laid = { ...picture, sound: video.sound, same: video.same, duck: depth, over: places ? KEEP_OVER : null, spans: video.spans, places, loudness: level };
     // The places keep could not set KEEP_OVER dB over the music, said as
     // they came out.

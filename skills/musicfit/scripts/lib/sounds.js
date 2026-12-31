@@ -227,8 +227,8 @@ async function ownSound(file, n, start, sounds, sides) {
 
 // Where the own sound of a video, those tracks of it that are heard, ends on the timeline of
 // its picture (probe()'s `info`), in seconds by its packets, or 0. A browser records a frame of
-// a page only where something moves on it, so the sound can run on past the last one,
-// with the closing words in it. The last picture can stand to there, for 5 s at most: a sound
+// a page where something moves on it, and one a second while nothing does, so the sound can
+// run on past the last one, with the closing words in it. The last picture can stand to there, for 5 s at most: a sound
 // that goes on for longer is no recording's end. Pictures that are cut off behind the
 // last one would show again.
 const RUNS_ON = [0.05, 5];

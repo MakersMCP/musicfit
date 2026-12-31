@@ -2021,7 +2021,9 @@ test("a last picture that stands for no time at all in the file, as a recorder l
     // None is hidden, and the last, which comes at 11.82 s, stands a while.
     assert.deepEqual(list(made).filter((one) => one.some((field) => /^F=0x[0-9a-f]*[4-7c-f]$/i.test(field))), [], name);
     const long = standsTo(made);
-    assert.ok(long > (SETS_LENGTH ? 11.9 : 11.8155) && long < 11.95, `${name}: ${long}`);
+    // For a step, 149 ms and more, and for a tenth of a second where the file says a
+    // thousandth, as one of VP9 does.
+    assert.ok(!SETS_LENGTH ? long > 11.8155 && long < 12 : codec === "libx264" ? long > 11.95 && long < 12 : long > 11.9 && long < 11.95, `${name}: ${long}`);
     assert.deepEqual([cuesOf(out).video.stands, cuesOf(out).warnings.filter((one) => /last (?:frame|picture)/.test(one))], [undefined, []], name);
   }
 });
@@ -2040,6 +2042,10 @@ test("a video in an AVI that stores its frames in another order than they are sh
   assert.ok(!fs.existsSync(at("stored-fit")));
   const taken = fit(copyBy(refused.stderr.trim(), at("")), "stored-copy-fit");
   assert.equal(taken.status, 0, taken.stderr);
+  // Of a name that stays out of a command, as a shell acts on its signs, the refusal says
+  // what stands there for it.
+  fs.copyFileSync(of("stored", "2"), at("100% fun.avi"));
+  assert.match(fit(at("100% fun.avi"), "fun-fit").stderr, /100% fun\.avi stores frames in another order .* In its folder, this makes one, with the video's own name in place of film\.avi: ffmpeg -i film\.avi /);
   // One without such frames is copied as ever.
   const plain = fit(of("unstored", "0"), "unstored-fit");
   assert.equal(plain.status, 0, plain.stderr);
@@ -2082,7 +2088,8 @@ test("a video whose own sound runs on past its last picture, as a browser record
     assert.equal(whole.status, 0, whole.stderr);
     const { video: laid, warnings } = cuesOf(whole.out);
     assert.deepEqual([Math.abs(laid.length - length) < 0.001, laid.frames, laid.stands, warnings.filter((one) => /past the end/.test(one))], [true, 300, true, []], name);
-    assert.ok(warnings.includes(`closing.mp4's picture ends at 12.00 s and its own sound runs on to ${Number(length).toFixed(2)} s: its last picture stands to there in video.mp4.`), warnings.join("\n"));
+    assert.ok(warnings.includes(`closing.mp4's picture ends at 12.00 s and its own sound runs on to ${Number(length).toFixed(2)} s: its last picture stands to there.`), warnings.join("\n"));
+    assert.equal(warnings.some((one) => /^This ffmpeg has no way to write into video\.mp4 how long the last picture stands: /.test(one)), !SETS_LENGTH, warnings.join("\n"));
     const made = path.join(whole.out, "video.mp4");
     assert.deepEqual(packets(made), packets(video), name);
     assert.ok(Math.abs(standsTo(made) - (SETS_LENGTH ? length : 12)) < 0.002, `${standsTo(made)}`);
@@ -2164,7 +2171,7 @@ test("a video's own sound is read on its timeline only up to two seconds past th
   for (const doc of ["README.md", path.join("skills", "musicfit", "SKILL.md")]) {
     const text = fs.readFileSync(path.join(__dirname, "..", doc), "utf8");
     assert.ok(text.includes("a voice, which is read to its end even where it runs on past the fit, unless it is the video's own sound:"), doc);
-    assert.ok(text.includes("The video's own sound, also when it is the voice, is read only up to two seconds past the end of its picture, which the fit matches to a frame."), doc);
+    assert.ok(text.includes("The video's own sound, also when it is the voice, is read only up to two seconds past the end of `video.mp4`, which the fit matches to a frame."), doc);
     assert.ok(!text.includes("two seconds past the fit"), doc);
     assert.ok(text.includes("A damaged video can also read as a picture of a few frames hours apart,"), doc);
     assert.ok(text.includes('as with "could not start ffmpeg: not enough memory",'), doc);

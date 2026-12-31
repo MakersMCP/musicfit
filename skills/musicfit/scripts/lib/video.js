@@ -17,7 +17,7 @@ const { RATE, run, gone, where, opening, reason, quoted } = require("./audio");
 const { damaged, boxes, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 const { writerOf } = require("./matroska");
 const { statedEnd, lastStands } = require("./tracks");
-const { playersOf, commandOf } = require("./players");
+const { playersOf, commandOf, ownName } = require("./players");
 
 const num = (x, digits) => String(Number(x.toFixed(digits)));
 
@@ -331,10 +331,10 @@ async function probe(file) {
     last = final.at + (lastStands(its, endOf(at)) / unit || step);
   }
   // A recorder that says nothing of its rate gives the last one no time to stand, or a
-  // thousandth of a second, and no player shows such a one: it gets a step, a tenth of a
-  // second at most.
+  // thousandth of a second, and no player shows such a one: it gets a step, and where the
+  // file says a thousandth, a tenth of a second at most.
   const brief = format !== "mov" && packets.length > 1 && !(final.duration * unit > 0.0015) && step * unit > 0.0015;
-  if (brief) last = final.at + Math.min(step, 0.1 / unit);
+  if (brief) last = final.at + (final.duration > 0 ? Math.min(step, 0.1 / unit) : step);
   // Where the picture starts on the video's timeline, and how long it is
   // from its first frame.
   const start = Number.isFinite(first) ? first * unit : 0;
@@ -446,7 +446,9 @@ async function reordered(input) {
 async function untimed(name, input, codec) {
   const [{ sounds }, how] = await Promise.all([beside(input), storedAs(input, codec)]);
   const { copy } = playersOf({ name, format: "avi", codec, sounds: sounds.map((one) => one.codec), channels: sounds.length ? sounds[0].channels : 0, ...how });
-  return new Error(`${name} stores frames in another order than they are shown in, and an AVI says of none when it is shown, so a copy of them would play out of order: give --video a copy in an MP4${copy ? `. In its folder, this makes one: ${commandOf(name, copy)}` : ""}`);
+  const made = copy ? commandOf(name, copy) : "";
+  const called = !made || ownName(name) ? "" : `, with the video's own name in place of ${/ -i (\S+)/.exec(made)[1]}`;
+  return new Error(`${name} stores frames in another order than they are shown in, and an AVI says of none when it is shown, so a copy of them would play out of order: give --video a copy in an MP4${made ? `. In its folder, this makes one${called}: ${made}` : ""}`);
 }
 
 // What --length takes, in seconds: 1 second to an hour. musicfit.js checks
@@ -578,7 +580,7 @@ async function encodeAac(samples, file) {
 // holds the pictures `past` that end, and hides them. ffmpeg copies all of them,
 // and before its version 9 they were shown again, so the copy ends where the
 // video does, and its sound. The few that its last pictures are decoded from
-// come along.
+// come along. It gives back whether the last picture stands to the end in the file.
 async function mux(file, sound, out, { picture, comment, start, stands = null, brief = null, over = 0, seconds, past = [] }) {
   const tag = picture === "hevc" ? ["-tag:v", "hvc1"] : [];
   const cut = past.some((at) => at >= seconds) ? ["-t", seconds.toFixed(6)] : [];
@@ -611,6 +613,7 @@ async function mux(file, sound, out, { picture, comment, start, stands = null, b
     why = reason(unnamed(err.said || "", name), err.exit);
   }
   if (why) throw new Error(`The video.mp4 this run wrote cannot be read back (${why}), so it was not put in place`);
+  return Boolean(held) || !stands;
 }
 
 module.exports = { probe, beside, channelsIn, lengthIn, unread, fits, within, pastEnd, encodeAac, mux, mark, fpsText, PAST, LENGTH_LEAST, LENGTH_MOST };
