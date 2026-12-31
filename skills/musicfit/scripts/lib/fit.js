@@ -462,7 +462,7 @@ async function make(track, options, run, video, writes) {
   if (options.voice) {
     log(`Ducking under ${path.basename(options.voice)}`);
     const its = new Map();
-    let v = await split(await decodeHeard(options.voice, theirs.sounds, { rate: RATE, channels: 2, from: timeline ? video.picture.start : null, most: options.length + PAST, sides: its }));
+    let v = await split(await decodeHeard(options.voice, theirs.sounds, { rate: RATE, channels: 2, from: timeline ? video.picture.start : null, most: options.length + PAST, sides: its, voice: true }));
     spoken = { L: new Float32Array(n), R: new Float32Array(n) };
     spoken.L.set(v.L.subarray(0, n));
     spoken.R.set(v.R.subarray(0, n));

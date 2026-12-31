@@ -19,7 +19,7 @@ const { ofFile, keepGiven, changedGiven } = require("./given");
 const { UNSHOWN, unneeded } = require("./unseen");
 const { cut } = require("./params");
 const { SHORT } = require("./errors");
-const { Clock, filling } = require("./tracks");
+const { Clock, filling, placed } = require("./tracks");
 
 const RATE = 48000;
 
@@ -653,24 +653,25 @@ async function floats(chunks) {
   return out;
 }
 
-// From how far off its own clock on a file's sound `stream` is put right as it is read
-// (Clock in tracks.js), or null where aresample's own tenth of a second does. Its packets
-// are listed for that, once.
-const fills = new Map();
-function fillOf(file, stream) {
-  const key = `${stream} ${where(file)}`;
+// A file's sound `stream` as its packets tell it before it is read (Clock in tracks.js):
+// what its channels are called, and where on its clock they come. All of them are listed
+// for that, and the first alone where only the names count (`first`). Each look is taken
+// once, and one that fails tells nothing.
+const clocks = new Map();
+function clockOf(file, stream, first) {
+  const key = `${first} ${stream} ${where(file)}`;
   const look = async () => {
     const clock = new Clock();
     try {
-      for (const chunk of (await run(["-v", "error", "-copyts", ...opening(file).input, "-map", `0:a:${stream}`, "-c", "copy", "-copyinkf:a", "-f", "framecrc", "pipe:1"])).chunks) clock.read(chunk);
+      for (const chunk of (await run(["-v", "error", "-copyts", ...opening(file).input, "-map", `0:a:${stream}`, "-c", "copy", "-copyinkf:a", ...(first ? ["-frames:a", "1"] : []), "-f", "framecrc", "pipe:1"])).chunks) clock.read(chunk);
     } catch (err) {
       if (err.unstarted || err.stopped) throw err;
-      return null;
+      return new Clock();
     }
-    return clock.fill();
+    return clock;
   };
-  if (!fills.has(key)) fills.set(key, look());
-  return fills.get(key);
+  if (!clocks.has(key)) clocks.set(key, look());
+  return clocks.get(key);
 }
 
 // The first audio stream of a file of a kind in the table of media.js (a
@@ -688,16 +689,22 @@ function fillOf(file, stream) {
 // is given, 44.1 kHz of many, and not at the one it gives.
 // With `jump`, times that jump by more than so many seconds are closed up before all
 // that: what comes after them follows what was before.
+// A `voice` in a file of its own is read from its first sound on, and where it lacks some
+// on the way the rest keeps its time. A song has no such time to keep: a gap in it is
+// closed up.
 // Refused when it cannot be read, or is cut short or damaged: an MP4, a MOV
 // or an M4A whose index stops part way by its own boxes, as ffmpeg may read
 // part of one and say nothing, or comes after an ID3v2 tag (see
 // refusedByBoxes() in unread.js), and any file ffmpeg says so of as it reads.
-async function decode(file, { rate = RATE, channels = 2, from = null, most = Infinity, stream = 0, jump = null } = {}) {
+async function decode(file, { rate = RATE, channels = 2, from = null, most = Infinity, stream = 0, jump = null, voice = false } = {}) {
   const timeline = from === null ? [] : ["-copyts"];
   const upTo = from !== null && Number.isFinite(most) ? `atrim=end=${(from + most).toFixed(6)},` : "";
   const closed = jump === null ? "" : `asetpts='if(isnan(PREV_INPTS),PTS,PREV_OUTPTS+if(gt(PTS-PREV_INPTS,${jump}/TB),1024,PTS-PREV_INPTS))',`;
-  const fill = from === null || jump !== null ? null : await fillOf(file, stream);
-  const align = from === null ? [] : ["-af", `${closed}${upTo}asetpts=PTS-round(${from.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0${filling({ fill })}`];
+  const clock = await clockOf(file, stream, !voice && (from === null || jump !== null));
+  const apart = from === null ? clock.apart() : null;
+  const laid = from === null ? apart && `aresample=${rate}:async=1${filling({ fill: apart })}` : `${closed}${upTo}asetpts=PTS-round(${from.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0${filling({ fill: clock.fill() })}`;
+  const chain = [placed(clock), laid].filter(Boolean).join(",");
+  const align = chain ? ["-af", chain] : [];
   const at = where(file);
   const { input } = opening(file);
   const layout = boxes(at);

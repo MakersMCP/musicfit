@@ -78,7 +78,7 @@ async function beside(input) {
     return null;
   };
   const all = await heads("0:V", "0:a?", "0:s?").catch(failed);
-  const soundOf = (stream) => ({ codec: stream.codec_id, channels: channelsIn(stream.channel_layout_name) });
+  const soundOf = (stream) => ({ codec: stream.codec_id, layout: stream.channel_layout_name, channels: channelsIn(stream.channel_layout_name) });
   const kind = (name) => all.filter((stream) => stream.media_type === name);
   if (all) return { sounds: kind("audio").map(soundOf), subtitles: kind("subtitle").map((stream) => stream.codec_id), more: kind("video").length > 1 };
   const each = async (kind) => {

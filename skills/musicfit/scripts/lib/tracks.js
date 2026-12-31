@@ -262,10 +262,72 @@ const sideWords = (side, of, now) =>
     ? `The two sides of ${of} take each other away, as a cable wired the other way round gives them: on a phone's one speaker little or nothing of it is heard. ${now}`
     : `${of[0].toUpperCase()}${of.slice(1)} is on the ${side} side alone, as a microphone on one input of an audio interface is recorded. ${now}`;
 
+// ffmpeg brings a sound to other channels only where its own have places it knows: a front
+// one among them, both of each pair and none it has no name for. A MiniDV tape that iMovie
+// or Final Cut captured has four, of which two or all are marked as not in use, a clip has
+// been seen with two for the bass, and a camera for 360 degrees writes directions, and each
+// ended in "Input channel layout '4 channels (FL+FR+UNSD+UNSD)' is not supported". Of two
+// with one name it takes the first and says nothing. `layout` is what ffmpeg calls the
+// channels of a track, and this is the filter that gives them places it takes, before
+// anything else is done to them, or "" where it takes them as they are.
+//
+// Where a left and a right one are there, all that fit beside them stay, one alone behind
+// goes to the middle there, and two without a name to a pair that is free. Else the first
+// two in use are the left and the right one, and one that is in use alone is on both, as is
+// what comes from all round in a film of 360 degrees.
+const PLACES = ["FL", "FR", "FC", "LFE", "BL", "BR", "FLC", "FRC", "BC", "SL", "SR", "TFL", "TFR"];
+const PAIRS = [["FL", "FR"], ["BL", "BR"], ["SL", "SR"], ["FLC", "FRC"], ["TFL", "TFR"]];
+function placed({ layout = "" }) {
+  const at = new Map();
+  const map = () => {
+    const names = PLACES.filter((name) => at.has(name));
+    return `channelmap=map=${names.map((name) => at.get(name)).join("|")}:channel_layout=${names.join("+")}`;
+  };
+  const front = (left, right) => map(at.set("FL", left).set("FR", right));
+  if (/^ambisonic \d/.test(layout)) return front(0, 0);
+  const said = /^\d+ channels \((.+)\)$/.exec(layout);
+  const names = said ? said[1].split("+").map((name) => name.replace(/@.*/, "")) : [];
+  if (names.length < 2) return "";
+  const there = (name) => names.includes(name);
+  const lone = names.filter((name) => PAIRS.some((pair) => pair.includes(name) && !pair.every(there)));
+  const strange = names.some((name) => /^(?:NONE|UNSD|UNK|AMBI\d+|USR.*)$/.test(name));
+  if ((there("FL") || there("FC")) && !lone.length && !strange && new Set(names).size === names.length) return "";
+  if (!PAIRS[0].every(there)) {
+    const used = names.flatMap((name, n) => (/^(?:NONE|UNSD)$/.test(name) ? [] : [n]));
+    return used.length ? front(used[0], used[1] ?? used[0]) : front(0, 1);
+  }
+  for (const name of names) if (!lone.includes(name)) at.set(name, names.indexOf(name));
+  const behind = lone.find((name) => /^[BS][LR]$/.test(name));
+  if (behind && !there("BC")) at.set("BC", names.indexOf(behind));
+  const unnamed = names.flatMap((name, n) => (name === "UNK" ? [n] : []));
+  const free = PAIRS.slice(1, 3).find((pair) => !pair.some(there));
+  if (free && unnamed.length === 2) free.forEach((name, n) => at.set(name, unnamed[n]));
+  return map();
+}
+
+// How many channels a track has then.
+const wideOf = (track) => (/channel_layout=(\S+)$/.exec(placed(track)) || [, ""])[1].split("+").filter(Boolean).length || track.channels;
+
+// ffmpeg's AAC encoder takes a sound by the names of its channels, and no single one named
+// the left, nor the six of a film as editing programs write them: left, middle, right, the
+// two behind, the bass. These it takes, and one of which nothing is named.
+const AAC_TAKES = "mono|stereo|2.1|3.0|4.0|quad|quad(side)|3.1|5.0|5.0(side)|4.1|5.1|5.1(side)|6.0|6.1|7.0|7.1|7.1(wide)|7.1(wide-side)|octagonal";
+const aacTakes = ({ layout = "" }) => /^(?:|unknown)$/.test(layout) || AAC_TAKES.split("|").includes(layout);
+
+// Two tracks of one channel each that are named the left and the right one are one sound in
+// stereo, as an editing program writes it for a broadcaster: each stays on its own side,
+// "left" or "right". Any other track is on both, null here.
+const isNamed = ({ channels, layout }, name) => channels === 1 && layout === `1 channels (${name})`;
+function ownSide(track, tracks) {
+  if (!["FL", "FR"].every((name) => tracks.some((one) => isNamed(one, name)))) return null;
+  return isNamed(track, "FL") ? "left" : isNamed(track, "FR") ? "right" : null;
+}
+
 // A track on the two sides it is heard on, in floats: one channel goes to both by
-// pan, as a plain change of the layout takes 3 dB from it, and so does one of two
-// channels that is on one `side` alone (sideOf()).
-const onTwoSides = ({ channels, side = null }) => `${side ? `${onBoth(side)},` : channels === 1 ? "pan=stereo|c0=c0|c1=c0," : ""}aformat=sample_fmts=fltp:channel_layouts=stereo`;
+// pan, as a plain change of the layout takes 3 dB from it, or to its `own` side alone, and so
+// does one of two channels that is on one `side` alone (sideOf()).
+const ONE = { left: "pan=stereo|c0=c0|c1=0*c0,", right: "pan=stereo|c0=0*c0|c1=c0," };
+const onTwoSides = ({ channels, side = null, own = null }) => `${side ? `${onBoth(side)},` : channels === 1 ? ONE[own] || "pan=stereo|c0=c0|c1=c0," : ""}aformat=sample_fmts=fltp:channel_layouts=stereo`;
 
 // What stands before a meter of one track, so that a click alone is not taken for
 // silence. ffmpeg's reads four tenths of a second at a time, says nothing of a sound
@@ -286,6 +348,12 @@ const TO_METER = "apad=whole_dur=0.5,apad=pad_dur=0.1";
 const FILLS = [0.005, 0.01, 0.02, 0.04];
 // From where on aresample does it by itself.
 const FILLED = 0.1;
+// ffmpeg's loudnorm holds three seconds of a sound back and writes the last 2.9 of them in
+// one piece, up to a tenth of a second late by its times, though nothing is missing there.
+// So the sound of a file it was used on has a hole that far before its end, or a little less
+// where it was cut to the picture, and one of clips joined after it one so far before each
+// joint. No silence belongs in it.
+const LOUDNORM = 2.9;
 // The codecs whose packets all hold as many samples, and how many those can be.
 const EVEN = /^(?:aac|mp2|mp3|ac3|eac3|opus|alac|amr_nb|amr_wb)$/;
 const SAMPLES = [160, 240, 320, 384, 480, 512, 576, 640, 960, 1024, 1152, 1536, 1920, 2048, 2880, 4096, 4608];
@@ -294,9 +362,10 @@ const WAVERS = 10;
 // The most packets it is told by: two days of sound.
 const PACKETS_MOST = 8_000_000;
 class Clock {
-  // The sound's `codec` and `rate`, which framecrc says in the head of what read() is given.
+  // The sound's `codec` and `rate`, which framecrc says in the head of what read() is given,
+  // as it does what its channels are called (`layout`, for placed()).
   constructor({ codec = "", rate = 0 } = {}) {
-    Object.assign(this, { codec, rate, unit: 0, rest: "", at: [], lasts: new Map() });
+    Object.assign(this, { codec, rate, layout: "", unit: 0, rest: "", at: [], lasts: new Map() });
   }
   // A packet: its second, and how long it lasts by what the file states.
   take(at, lasts) {
@@ -311,8 +380,9 @@ class Clock {
     for (const line of lines) this.line(line);
   }
   line(text) {
-    const [, name, value] = /^#(tb|sample_rate|codec_id) 0: ([\w/]+)/.exec(text) || [];
+    const [, name, value] = /^#(tb|sample_rate|codec_id|channel_layout_name) 0: (.*\S)/.exec(text) || [];
     if (name === "codec_id") this.codec = value;
+    else if (name === "channel_layout_name") this.layout = value;
     else if (name === "sample_rate") this.rate = Number(value);
     else if (name) this.unit = value.split("/").reduce((a, b) => a / b);
     else if (/^0,/.test(text)) {
@@ -321,44 +391,62 @@ class Clock {
     }
   }
   // How long the sound of each packet is, to the sample, or null where they do not all hold
-  // as much. A file can count its times in thousandths, and an MP4 states a packet before a
-  // hole as long as till the next.
+  // as much. A file can count its times in thousandths, a Matroska or an FLV by leaving the
+  // rest off, and an MP4 states a packet before a hole as long as till the next.
   long() {
     if (this.rest) this.line(this.rest);
     this.rest = "";
     const { at, rate } = this;
     if (at.length < 3 || !(rate > 0) || !EVEN.test(this.codec)) return null;
     const [usual] = [...this.lasts].sort(([, a], [, b]) => b - a)[0];
+    // Opus alone can change it on the way, as where clips of two recorders are joined.
+    const others = [...this.lasts].reduce((sum, [lasts, n]) => (Math.abs(lasts - usual) > 0.002 ? sum + n : sum), 0);
+    if (this.codec === "opus" && others > at.length / 10) return null;
     const off = (n) => Math.abs(n / rate - usual);
     const n = SAMPLES.reduce((best, one) => (off(one) < off(best) ? one : best));
-    return off(n) < 0.0006 ? n / rate : null;
+    return off(n) < 0.001 ? n / rate : null;
   }
-  // From how many seconds off its clock on the sound is to be put right, or null where
-  // aresample's own tenth does as well, or the packets do not tell.
-  fill() {
+  // Where the sound leaves its clock by a step: from how far off on (`most`, the least of
+  // FILLS), and each step as the packet it is at and its seconds, or null where the packets
+  // do not tell or it is loudnorm's.
+  steps() {
     const long = this.long();
     if (long === null) return null;
     const { at } = this;
     for (const most of FILLS) {
       let due = at[0];
-      let last = null;
-      let least = Infinity;
+      const put = [];
       const good = at.every((now, i) => {
         const by = now - due;
         const right = Math.abs(by) <= most;
         if (!right) {
           const sudden = now - at[i - 1] - long;
+          const last = put[put.length - 1];
           if (Math.abs(sudden) < Math.abs(by) / 2 || (last && i - last.i <= WAVERS && last.by > 0 !== by > 0)) return false;
-          last = { i, by };
-          least = Math.min(least, Math.abs(by));
+          put.push({ i, by });
           due = now;
         }
         due += long;
         return true;
       });
-      if (good) return least <= FILLED ? most : null;
+      if (!good) continue;
+      const holes = put.flatMap(({ i, by }, n) => (by > 0 ? [(n + 1 < put.length ? put[n + 1].i : at.length) - i] : []));
+      const late = holes.filter((packets) => packets * long > LOUDNORM - 0.1 - long && packets * long < LOUDNORM + 2 * long);
+      return late.length && late.length >= holes.length / 2 ? null : { most, put };
     }
     return null;
+  }
+  // From how many seconds off its clock on the sound is to be put right, or null where
+  // aresample's own tenth does as well, or nothing tells.
+  fill() {
+    const { most, put } = this.steps() || { put: [] };
+    return put.some(({ by }) => Math.abs(by) <= FILLED) ? most : null;
+  }
+  // The same of a sound that else is read as its packets come, one behind the other: null
+  // where it is on its clock all through, or its times jump, as in a damaged file.
+  apart() {
+    const { most, put } = this.steps() || { put: [] };
+    return put.length && put.every(({ by }) => Math.abs(by) < PAUSE_MOST) ? most : null;
   }
 }
 // That for the options of an aresample that lays a sound on its clock.
@@ -384,10 +472,11 @@ const filling = ({ fill = null }) => (fill ? `:min_hard_comp=${fill}` : "");
 // at most. By amix, ffmpeg 4.4 and 6.1 lose the rest of the first track where
 // another one of the same file ends before it, whether they are padded or not.
 function asOne(tracks, { start = 0, seconds, rate = 48000, out = "one", inputs = [] }) {
-  const clock = (track) => `atrim=end=${(start + seconds).toFixed(6)},asetpts=PTS-round(${start.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0${filling(track)}`;
+  const names = (track) => placed(track) && `${placed(track)},`;
+  const clock = (track) => `${names(track)}atrim=end=${(start + seconds).toFixed(6)},asetpts=PTS-round(${start.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0${filling(track)}`;
   const end = `apad=whole_dur=${seconds.toFixed(6)},atrim=end_sample=${Math.round(seconds * rate)}`;
   const last = tracks.length - 1;
-  const each = tracks.map((track, n) => `[${inputs[n] || 0}:${track.index}]${clock(track)},${onTwoSides(track)},${end}[${out}${last ? n : ""}]`);
+  const each = tracks.map((track, n) => `[${inputs[n] || 0}:${track.index}]${clock(track)},${onTwoSides({ ...track, own: ownSide(track, tracks) })},${end}[${out}${last ? n : ""}]`);
   const sums = tracks.slice(1).map((_, n) => `[${n ? `${out}s${n}` : `${out}0`}][${out}${n + 1}]amerge=inputs=2,pan=stereo|c0=c0+c2|c1=c1+c3[${n + 1 < last ? `${out}s${n + 1}` : out}]`);
   return [...each, ...sums].join(";");
 }
@@ -446,4 +535,4 @@ function tracksWords(tracks, loud = null) {
   return inWords(tracks.map(({ track, channels }, n) => `${track} (${[...(channels > 0 ? [wide(channels)] : []), ...(loud ? [level(loud[n])] : [])].join(", ")})`.replace(" ()", "")));
 }
 
-module.exports = { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, SIDES, sidesSaid, Sides, sideOf, onBoth, HELD, toBoth, sideWords, onTwoSides, Clock, filling, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };
+module.exports = { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, SIDES, sidesSaid, Sides, sideOf, onBoth, HELD, toBoth, sideWords, placed, wideOf, AAC_TAKES, aacTakes, ownSide, onTwoSides, Clock, filling, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };

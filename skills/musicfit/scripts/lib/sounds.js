@@ -3,13 +3,13 @@
 // The sound tracks of a video, given as the video, the voice or the track: which
 // of several are heard, those read and added up as the one sound a player makes of
 // them, and what a run says of it. The rule is the kits' (tracks.js). A file with
-// one is read by decode() alone, by the same calls as ever.
+// one is read by decode() alone.
 
 const fs = require("node:fs");
 const path = require("node:path");
 const { RATE, run, decode, measure, where, opening } = require("./audio");
 const { blocks } = require("./breathe");
-const { statedSound, heardOf, readable, noDecoder, soundEnd, PAUSE_MOST, TO_METER, Sides, sideOf, toBoth, sideWords, tracksWords, inWords } = require("./tracks");
+const { statedSound, heardOf, readable, noDecoder, soundEnd, PAUSE_MOST, TO_METER, Sides, sideOf, toBoth, sideWords, ownSide, tracksWords, inWords } = require("./tracks");
 const { ownLines } = require("./unread");
 const { beside, channelsIn, lengthIn, PAST, LENGTH_MOST } = require("./video");
 
@@ -46,6 +46,7 @@ async function heardIn(file, asked = null, known = null) {
     one.first = await firstOf(file, one);
     one.undecoded = one.first.undecoded;
     one.channels = one.first.channels || one.channels;
+    one.layout = one.first.layout || one.layout;
   }
   const name = path.basename(file);
   if (asked) {
@@ -74,7 +75,7 @@ async function firstOf(file, { stream }) {
     const tb = /^#tb 0: (\d+)\/(\d+)/m.exec(said);
     const first = /^0, *-?\d+, *(-?\d+),/m.exec(said);
     const layout = /^#channel_layout_name 0: (.*)$/m.exec(said);
-    return { at: tb && first ? (Number(first[1]) * Number(tb[1])) / Number(tb[2]) : Infinity, channels: channelsIn(layout ? layout[1] : ""), length: lengthIn(stderr), undecoded: false };
+    return { at: tb && first ? (Number(first[1]) * Number(tb[1])) / Number(tb[2]) : Infinity, layout: layout ? layout[1] : "", channels: channelsIn(layout ? layout[1] : ""), length: lengthIn(stderr), undecoded: false };
   } catch (err) {
     if (err.unstarted || err.stopped) throw err;
     return { at: Infinity, channels: 0, length: 0, undecoded: noDecoder(ownLines(err.said, where(file))) };
@@ -115,7 +116,9 @@ async function levelOf(x) {
 // long after the others is `late` and not heard (span()).
 //
 // ffmpeg gives one channel to both sides 3 dB down, which is put back here, as a
-// player has it on both as it is. Alone it stays as ffmpeg gives it, as before.
+// player has it on both as it is. Alone it stays as ffmpeg gives it, as before. One that
+// is called the left beside one called the right is on that side alone (ownSide() in
+// tracks.js).
 //
 // One that is on one side alone, or whose two sides take each other away, is brought to
 // both (tracks.js): `sides`, a Map a caller gives for a file, holds which one each such
@@ -175,9 +178,10 @@ async function decodeHeard(file, sounds, how = {}) {
       Object.assign(one, { empty: !Number.isFinite(one.first.at), level: null });
       continue;
     }
-    const gain = one.channels === 1 && channels === 2 ? Math.SQRT2 : 1;
+    const own = ownSide(one, plays);
+    const gain = one.channels === 1 && channels === 2 ? Math.SQRT2 : own ? 0.5 : 1;
     if (gain !== 1) await blocks(0, x.length, (a, b) => {
-      for (let i = a; i < b; i++) x[i] *= gain;
+      for (let i = a; i < b; i++) x[i] *= own && channels === 2 && i % 2 === (own === "left" ? 1 : 0) ? 0 : gain;
     });
     if (one.level === undefined) one.level = await levelOf(x);
     if (one.level === null) continue;
@@ -191,7 +195,9 @@ async function decodeHeard(file, sounds, how = {}) {
     });
     sum = longer;
   }
-  return several(sounds) ? sum : decodeHeard(file, sounds, how);
+  // Where one was found silent, the other of two sides is on both.
+  const same = plays.every((one) => one.level === null || ownSide(one, plays) === ownSide(one, playing(sounds)));
+  return several(sounds) && same ? sum : decodeHeard(file, sounds, how);
 }
 
 // The video's own sound on its timeline from `start`, where its picture

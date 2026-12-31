@@ -12,6 +12,7 @@ const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 const { writeWav } = require("./synth");
 const { dir } = require("./helpers");
+const labels = require("./fixtures/chan");
 
 const LIB = path.resolve(__dirname, "../skills/musicfit/scripts/lib");
 const CLI = path.resolve(LIB, "../musicfit.js");
@@ -406,9 +407,84 @@ test("a video, a voice and a track with one sound track are read by the same cal
   const reads = calls.filter((line) => /-f f32le pipe:1/.test(line)).sort();
   const plain = (format, file, rate, channels) => `-v error -f ${format} -i ${file} -map 0:a:0 -vn -ac ${channels} -ar ${rate} -f f32le pipe:1`;
   assert.deepEqual(reads, [`-v error -copyts -f mov -i ${film} -map 0:a:0 -vn -af atrim=end=6.000000,asetpts=PTS-round(0.000000/TB),aresample=48000:async=1:first_pts=0 -ac 2 -ar 48000 -f f32le pipe:1`, plain("mov", talk, 48000, 2), plain("wav", song(), 48000, 2), plain("wav", song(), require(path.join(LIB, "analyze")).RATE, 1)].sort());
-  // Of the voice and of the track nothing else is asked.
-  assert.equal(calls.filter((line) => line.includes(talk)).length, 1);
-  assert.equal(calls.filter((line) => line.includes(song())).length, 2);
+  // Else the packets of the voice are listed, once, and of the track the first one, once.
+  const listed = (file) => calls.filter((line) => line.includes(file) && !/-f f32le pipe:1/.test(line)).map((line) => line.replace(/^.* -c copy /, ""));
+  assert.deepEqual([listed(talk), listed(song())], [["-copyinkf:a -f framecrc pipe:1"], ["-copyinkf:a -frames:a 1 -f framecrc pipe:1"]]);
+});
+
+test("a sound whose channels ffmpeg's converter has no place for is heard, each channel on its side, of a video, a voice and a track", async () => {
+  // Each channel has a tone of its own, 300 Hz and on, in PCM, and the names given it.
+  const made = (name, tracks, names, picture = true) => {
+    const file = at(name);
+    let n = 0;
+    const tones = (count) => Array.from({ length: count }, () => `0.1*sin(2*PI*${300 * ++n}*t)`).join("|");
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=4", ...tracks.flatMap(([count, said]) => ["-f", "lavfi", "-i", `aevalsrc=${tones(count)}:s=48000:d=4${said}`]), ...(picture ? ["-map", "0:v"] : []), ...tracks.flatMap((_, i) => ["-map", `${i + 1}:a`]), "-c:v", "mpeg4", "-c:a", "pcm_s16le", "-disposition:a", "default", file]);
+    if (names) labels(file, names);
+    return file;
+  };
+  // On which sides each of `count` tones is, in a file or in what decodeHeard() gives.
+  const where = (file, count) => Array.from({ length: count }, (_, n) => [0, 1].filter((side) => level(file, [300 * (n + 1)], 0.3, 3.2, side) > 0.03));
+  const read = async (file, channels = 2) => {
+    const x = await decodeHeard(file, await heardIn(file), { channels });
+    samples.set(`${file} read`, channels === 2 ? x : x.reduce((out, one, i) => out.fill(one, 2 * i, 2 * i + 2), new Float32Array(2 * x.length)));
+    return `${file} read`;
+  };
+  // What iMovie makes of a MiniDV tape: a left and a right channel and two not in use, which
+  // ffmpeg before 7 takes for four in use.
+  const tape = made("tape.mov", [[4, ""]], [1, 2, 0, 0]);
+  const { stderr } = spawnSync(FFMPEG, ["-hide_banner", "-nostdin", "-i", tape], { encoding: "utf8" });
+  if (/UNSD/.test(stderr)) {
+    assert.deepEqual(where(under(tape).video, 4), [[0], [1], [], []]);
+    assert.deepEqual(where(await read(tape), 4), [[0], [1], [], []]);
+  }
+  // Two behind and nothing before them, as a track, a voice and one channel of it.
+  const behind = made("behind.mov", [[2, ":c=BL+BR"]], null, false);
+  assert.deepEqual(where(await read(behind), 2), [[0], [1]]);
+  assert.deepEqual(where(await read(behind, 1), 2), [[0, 1], [0, 1]]);
+  assert.deepEqual(where(run(song(), ["--length", "4", "--voice", behind]).mix, 2), [[0], [1]]);
+  // The left and the right channel as a track each, as an editing program writes them. Where
+  // nothing is heard in one, the other is on both.
+  const pair = made("pair.mov", [[1, ":c=FL"], [1, ":c=FR"]]);
+  assert.deepEqual(where(under(pair).video, 2), [[0], [1]]);
+  assert.deepEqual(where(under(pair, ["--sound-tracks", "2"]).video, 2), [[], [0, 1]]);
+  const half = at("pair-half.mov");
+  ffmpeg(["-i", pair, "-f", "lavfi", "-i", "aevalsrc=0:s=48000:d=4:c=FR", "-map", "0:v", "-map", "0:a:0", "-map", "1:a", "-map", "0:a:1", "-c:v", "copy", "-c:a", "pcm_s16le", "-filter:a:2", "aformat=channel_layouts=mono", "-disposition:a", "default", half]);
+  assert.deepEqual(where(under(half).video, 2), [[0, 1], [0, 1]]);
+});
+
+test("a voice in a file of its own that lost some packets keeps its time behind them, and a gap in a song is closed up as ever", async () => {
+  // A tone, then a voice half a second into the next part, which begins 0.08 or 0.5 s after
+  // the tone's end.
+  const part = (name, sound) => {
+    ffmpeg(["-f", "lavfi", "-i", `aevalsrc=${sound}`, "-c:a", "aac", "-b:a", "128k", at(name)]);
+    return `file '${at(name)}'`;
+  };
+  const [a, b] = [part("lost-a.m4a", "0.2*sin(2*PI*300*t):s=48000:d=1"), part("lost-b.m4a", "0.25*sin(2*PI*1000*t)*gte(t\\,0.5):s=48000:d=2.5")];
+  const begin = (x) => {
+    samples.set("lost", x);
+    const later = level("lost", VOICE, 2.4, 2.8);
+    for (let t = 0.5; t < 3; t += 0.001) if (level("lost", VOICE, t, t + 0.01) > later / 2) return t + 0.005;
+    return Infinity;
+  };
+  const ends = [];
+  for (const duration of [1.08, 1.5]) {
+    const list = at(`lost-${duration}.txt`);
+    fs.writeFileSync(list, [a, `duration ${duration}`, b].join("\n"));
+    const file = at(`lost-${duration}.m4a`);
+    ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-c", "copy", file]);
+    // Where the voice is by the times of its packets.
+    const strict = spawnSync(FFMPEG, ["-nostdin", "-v", "error", "-i", file, "-af", "aresample=48000:async=1:first_pts=0:min_hard_comp=0.001", "-ac", "2", "-f", "f32le", "-"], { maxBuffer: 1 << 28 });
+    const held = begin(new Float32Array(new Uint8Array(strict.stdout).buffer));
+    const voice = await decodeHeard(file, null, { voice: true });
+    assert.ok(Math.abs(begin(voice) - held) < 0.004, `the voice begins at ${begin(voice)} s, not at ${held}`);
+    const { mix } = run(song(), ["--length", "4", "--voice", file]);
+    level(mix, VOICE);
+    assert.ok(Math.abs(begin(samples.get(mix)) - held) < 0.004, `in the mix it begins at ${begin(samples.get(mix))} s, not at ${held}`);
+    const closed = begin(await decodeHeard(file, null));
+    assert.ok(held - closed > duration - 1.03, `${held}, ${closed}`);
+    ends.push(closed);
+  }
+  assert.ok(Math.abs(ends[0] - ends[1]) < 0.002, ends.join(", "));
 });
 
 test("--sound-tracks is refused where it names no track the video has, before any work", () => {
