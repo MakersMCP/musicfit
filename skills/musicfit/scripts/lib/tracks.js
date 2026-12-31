@@ -271,10 +271,12 @@ const sideWords = (side, of, now) =>
 // channels of a track, and this is the filter that gives them places it takes, before
 // anything else is done to them, or "" where it takes them as they are.
 //
-// Where a left and a right one are there, all that fit beside them stay, one alone behind
-// goes to the middle there, and two without a name to a pair that is free. Else the first
-// two in use are the left and the right one, and one that is in use alone is on both, as is
-// what comes from all round in a film of 360 degrees.
+// Where a left and a right one are there, each of a name that fits beside them keeps it, and
+// else the first two in use are those; one that is in use alone is on both, also a middle one
+// beside its bass, which ffmpeg would make half as strong, and so is what comes from all
+// round in a film of 360 degrees, below the two for the head where it has them. Any other in
+// use goes to a place that is free, so that none is lost: two and two behind, to the sides
+// and so on, and one alone to the middle, or behind it where it came from there.
 const PLACES = ["FL", "FR", "FC", "LFE", "BL", "BR", "FLC", "FRC", "BC", "SL", "SR", "TFL", "TFR"];
 const PAIRS = [["FL", "FR"], ["BL", "BR"], ["SL", "SR"], ["FLC", "FRC"], ["TFL", "TFR"]];
 function placed({ layout = "" }) {
@@ -283,25 +285,34 @@ function placed({ layout = "" }) {
     const names = PLACES.filter((name) => at.has(name));
     return `channelmap=map=${names.map((name) => at.get(name)).join("|")}:channel_layout=${names.join("+")}`;
   };
-  const front = (left, right) => map(at.set("FL", left).set("FR", right));
-  if (/^ambisonic \d/.test(layout)) return front(0, 0);
+  const [round, order, head] = /^ambisonic (\d)(\+stereo)?/.exec(layout) || [];
+  if (round) {
+    const n = head ? (Number(order) + 1) ** 2 : 0;
+    if (head) at.set("FC", 0);
+    return map(at.set("FL", n).set("FR", head ? n + 1 : n));
+  }
+  // A left and a right total, with those behind in them.
+  if (layout === "downmix") return map(at.set("FL", 0).set("FR", 1));
   const said = /^\d+ channels \((.+)\)$/.exec(layout);
   const names = said ? said[1].split("+").map((name) => name.replace(/@.*/, "")) : [];
   if (names.length < 2) return "";
   const there = (name) => names.includes(name);
   const lone = names.filter((name) => PAIRS.some((pair) => pair.includes(name) && !pair.every(there)));
-  const strange = names.some((name) => /^(?:NONE|UNSD|UNK|AMBI\d+|USR.*)$/.test(name));
-  if ((there("FL") || there("FC")) && !lone.length && !strange && new Set(names).size === names.length) return "";
-  if (!PAIRS[0].every(there)) {
-    const used = names.flatMap((name, n) => (/^(?:NONE|UNSD)$/.test(name) ? [] : [n]));
-    return used.length ? front(used[0], used[1] ?? used[0]) : front(0, 1);
+  // What ffmpeg leaves out of two sides, and rightly: the bass, and a stereo mix of the rest.
+  // Of others it knows, as a pair far to the sides, it says nothing and they are gone.
+  const aside = (name) => /^(?:LFE|D[LR]$)/.test(name);
+  const strange = names.some((name) => !PLACES.includes(name) && !aside(name));
+  if ((there("FL") || (there("FC") && !names.every((name) => name === "FC" || aside(name)))) && !lone.length && !strange && new Set(names).size === names.length) return "";
+  const used = names.flatMap((name, n) => (/^(?:NONE|UNSD)$/.test(name) ? [] : [n]));
+  const heard = used.some((n) => !aside(names[n])) ? used.filter((n) => !aside(names[n])) : used;
+  if (!PAIRS[0].every(there)) at.set("FL", heard[0] ?? 0).set("FR", heard[1] ?? heard[0] ?? 1);
+  else for (const name of PLACES) if (there(name) && !lone.includes(name)) at.set(name, names.indexOf(name));
+  const rest = heard.filter((n) => ![...at.values()].includes(n));
+  for (const pair of PAIRS) if (rest.length > 1 && !pair.some((name) => at.has(name))) for (const name of pair) at.set(name, rest.shift());
+  for (const n of rest.slice(0, 2)) {
+    const free = (/^[BS]/.test(names[n]) ? ["BC", "FC"] : ["FC", "BC"]).find((name) => !at.has(name));
+    if (free) at.set(free, n);
   }
-  for (const name of names) if (!lone.includes(name)) at.set(name, names.indexOf(name));
-  const behind = lone.find((name) => /^[BS][LR]$/.test(name));
-  if (behind && !there("BC")) at.set("BC", names.indexOf(behind));
-  const unnamed = names.flatMap((name, n) => (name === "UNK" ? [n] : []));
-  const free = PAIRS.slice(1, 3).find((pair) => !pair.some(there));
-  if (free && unnamed.length === 2) free.forEach((name, n) => at.set(name, unnamed[n]));
   return map();
 }
 
@@ -310,17 +321,31 @@ const wideOf = (track) => (/channel_layout=(\S+)$/.exec(placed(track)) || [, ""]
 
 // ffmpeg's AAC encoder takes a sound by the names of its channels, and no single one named
 // the left, nor the six of a film as editing programs write them: left, middle, right, the
-// two behind, the bass. These it takes, and one of which nothing is named.
-const AAC_TAKES = "mono|stereo|2.1|3.0|4.0|quad|quad(side)|3.1|5.0|5.0(side)|4.1|5.1|5.1(side)|6.0|6.1|7.0|7.1|7.1(wide)|7.1(wide-side)|octagonal";
-const aacTakes = ({ layout = "" }) => /^(?:|unknown)$/.test(layout) || AAC_TAKES.split("|").includes(layout);
+// two behind, the bass. These sets of them an AAC holds by a number. Any other it writes
+// with a description of its own, which not every player takes and ffmpeg reads back under
+// other names: of four with two at the sides, as an AC-3 has them, the left one of those is
+// in the middle then. A sound of which nothing is named goes as one of these.
+const AAC_KEEPS = ["mono", "stereo", "3.0", "4.0", "5.0", "5.1", "7.1"];
+const aacKeeps = ({ layout = "" }) => /^(?:|unknown)$/.test(layout) || AAC_KEEPS.includes(layout);
 
 // Two tracks of one channel each that are named the left and the right one are one sound in
 // stereo, as an editing program writes it for a broadcaster: each stays on its own side,
-// "left" or "right". Any other track is on both, null here.
+// "left" or "right". Any other track is on both, null here, and so are the two where they
+// are marked as `both` (lopsided()).
 const isNamed = ({ channels, layout }, name) => channels === 1 && layout === `1 channels (${name})`;
 function ownSide(track, tracks) {
-  if (!["FL", "FR"].every((name) => tracks.some((one) => isNamed(one, name)))) return null;
+  if (track.both || !["FL", "FR"].every((name) => tracks.some((one) => isNamed(one, name)))) return null;
   return isNamed(track, "FL") ? "left" : isNamed(track, "FR") ? "right" : null;
+}
+
+// Those of the two that belong on both sides after all: one microphone on a recorder with two
+// inputs leaves its voice on one of them and nothing, or a hiss, on the other. `loud` is how
+// loud each of `tracks` is, in LUFS or in dB, null where nothing is heard. None where each of
+// the two sides holds something, or where there are no such two.
+function lopsided(tracks, loud) {
+  const own = tracks.map((one) => ownSide(one, tracks));
+  const [left, right] = ["left", "right"].map((side) => Math.max(...loud.map((level, n) => (own[n] === side ? (level ?? -Infinity) : -Infinity))));
+  return Math.abs(left - right) >= APART ? tracks.filter((_, n) => own[n]) : [];
 }
 
 // A track on the two sides it is heard on, in floats: one channel goes to both by
@@ -443,10 +468,12 @@ class Clock {
     return put.some(({ by }) => Math.abs(by) <= FILLED) ? most : null;
   }
   // The same of a sound that else is read as its packets come, one behind the other: null
-  // where it is on its clock all through, or its times jump, as in a damaged file.
+  // where none is missing, or its times jump, as in a damaged file. None is where clips
+  // joined as they are overlap, nor where the second packet comes late: an MP4 ffmpeg wrote
+  // into a pipe says so that the whole sound begins as much later.
   apart() {
     const { most, put } = this.steps() || { put: [] };
-    return put.length && put.every(({ by }) => Math.abs(by) < PAUSE_MOST) ? most : null;
+    return put.some(({ i, by }) => i > 1 && by > 0) && put.every(({ by }) => Math.abs(by) < PAUSE_MOST) ? most : null;
   }
 }
 // That for the options of an aresample that lays a sound on its clock.
@@ -535,4 +562,4 @@ function tracksWords(tracks, loud = null) {
   return inWords(tracks.map(({ track, channels }, n) => `${track} (${[...(channels > 0 ? [wide(channels)] : []), ...(loud ? [level(loud[n])] : [])].join(", ")})`.replace(" ()", "")));
 }
 
-module.exports = { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, SIDES, sidesSaid, Sides, sideOf, onBoth, HELD, toBoth, sideWords, placed, wideOf, AAC_TAKES, aacTakes, ownSide, onTwoSides, Clock, filling, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };
+module.exports = { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, SIDES, sidesSaid, Sides, sideOf, onBoth, HELD, toBoth, sideWords, placed, wideOf, AAC_KEEPS, aacKeeps, ownSide, lopsided, onTwoSides, Clock, filling, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };

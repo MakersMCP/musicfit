@@ -11,7 +11,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const LIB = [["skills", require("../package.json").name, "scripts", "lib"], ["src"]].map((at) => path.join(__dirname, "..", ...at)).find((dir) => fs.existsSync(path.join(dir, "tracks.js")));
-const { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, SIDES, sidesSaid, Sides, sideOf, onBoth, HELD, toBoth, sideWords, placed, wideOf, AAC_TAKES, aacTakes, ownSide, onTwoSides, Clock, TO_METER, asOne, soundEnd, lateWords, readable, unsure, noDecoder } = require(path.join(LIB, "tracks.js"));
+const { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, SIDES, sidesSaid, Sides, sideOf, onBoth, HELD, toBoth, sideWords, placed, wideOf, AAC_KEEPS, aacKeeps, ownSide, lopsided, onTwoSides, Clock, TO_METER, asOne, soundEnd, lateWords, readable, unsure, noDecoder } = require(path.join(LIB, "tracks.js"));
 
 const labels = require("./fixtures/chan");
 
@@ -412,22 +412,29 @@ test("a sound that is on both sides beside one on one side alone is not cut off 
 
 test("channels ffmpeg has no place for are given one, and any others keep their names", () => {
   const map = (layout) => placed({ layout }).replace(/^channelmap=map=(\S+):channel_layout=(\S+)$/, "$1 $2");
-  for (const layout of [undefined, "", "unknown", "mono", "stereo", "5.1(side)", "downmix", "1 channels (FL)", "2 channels (FR+FL)", "6 channels (FL+FC+FR+SL+SR+LFE)", "8 channels (FL+FR+FC+LFE+BL+BR+DL+DR)"]) assert.equal(map(layout), "", layout);
+  for (const layout of [undefined, "", "unknown", "mono", "stereo", "5.1(side)", "1 channels (FL)", "4 channels (FC+LFE+BL+BR)", "2 channels (FR+FL)", "6 channels (FL+FC+FR+SL+SR+LFE)", "8 channels (FL+FR+FC+LFE+BL+BR+DL+DR)"]) assert.equal(map(layout), "", layout);
   // What a MiniDV tape comes to in iMovie, and what other files were seen with.
   assert.equal(map("4 channels (FL+FR+UNSD+UNSD)"), "0|1 FL+FR");
   for (const layout of ["4 channels (UNSD+UNSD+UNSD+UNSD)", "2 channels (LFE+LFE2)", "2 channels (BL+BR)", "2 channels (SL+SR)", "2 channels (UNK+UNK)", "2 channels (TFL+TFR)"]) assert.equal(map(layout), "0|1 FL+FR", layout);
-  assert.equal(map("ambisonic 1"), "0|0 FL+FR");
+  // From all round, and with a sound of two sides for the head above it.
+  assert.deepEqual(["ambisonic 1", "ambisonic 1+stereo", "ambisonic 2+stereo"].map(map), ["0|0 FL+FR", "4|5|0 FL+FR+FC", "9|10|0 FL+FR+FC"]);
   // Two microphones both named the middle one: ffmpeg alone hears the first of them.
   assert.equal(map("2 channels (FC+FC)"), "0|1 FL+FR");
-  assert.equal(map("4 channels (FL+FR+FL+FR)"), "0|1 FL+FR");
+  assert.equal(map("4 channels (FL+FR+FL+FR)"), "0|1|2|3 FL+FR+BL+BR");
+  assert.equal(map("4 channels (FC+FC+FC+FC)"), "0|1|2|3 FL+FR+BL+BR");
   // One in use beside one that is not is all there is.
   assert.deepEqual(["2 channels (FL+UNSD)", "2 channels (UNSD+FR)", "2 channels (FC+UNSD)"].map(map), ["0|0 FL+FR", "1|1 FL+FR", "0|0 FL+FR"]);
   assert.equal(map("3 channels (FL+FC+UNSD)"), "0|1 FL+FR");
   // What fits stays, in ffmpeg's own order, and nothing in use is lost.
   assert.equal(map("4 channels (FL+FR+FC+BL)"), "0|1|2|3 FL+FR+FC+BC");
   assert.equal(map("5 channels (UNSD+FC+FR@x+FL@y+LFE)"), "3|2|1|4 FL+FR+FC+LFE");
+  // A left and a right total, the middle one beside its bass, and a pair behind beside it.
+  assert.deepEqual(["downmix", "2 channels (FC+LFE)", "2 channels (LFE+FC)", "3 channels (LFE+BL+BR)"].map(map), ["0|1 FL+FR", "0|0 FL+FR", "1|1 FL+FR", "1|2 FL+FR"]);
   assert.equal(map("8 channels (FL+FR+FC+LFE+BL+BR+UNK+UNK)"), "0|1|2|3|4|5|6|7 FL+FR+FC+LFE+BL+BR+SL+SR");
-  assert.equal(map("4 channels (FL+FR+UNK+UNK)"), "0|1|2|3 FL+FR+BL+BR");
+  for (const pair of ["UNK+UNK", "WL+WR"]) assert.equal(map(`4 channels (FL+FR+${pair})`), "0|1|2|3 FL+FR+BL+BR", pair);
+  assert.deepEqual(["3 channels (FL+FR+UNK)", "4 channels (FL+FR+FC+UNK)", "3 channels (FL+FR+SL)", "4 channels (FL+FR+BL+SR)", "3 channels (BL+BR+SL)"].map(map), ["0|1|2 FL+FR+FC", "0|1|2|3 FL+FR+FC+BC", "0|1|2 FL+FR+BC", "0|1|2|3 FL+FR+BL+BR", "0|1|2 FL+FR+BC"]);
+  assert.equal(map("6 channels (FL+FR+UNK+UNK+UNK+UNK)"), "0|1|2|3|4|5 FL+FR+BL+BR+SL+SR");
+  assert.equal(map("5 channels (FL+FR+LFE+LFE2+UNSD)"), "0|1|2 FL+FR+LFE");
   assert.deepEqual([["4 channels (FL+FR+UNSD+UNSD)", 4], ["5 channels (FL+FR+FC+LFE+UNSD)", 5], ["5.1", 6], ["mono", 1], [undefined, 2]].map(([layout, channels]) => wideOf({ layout, channels })), [2, 4, 6, 1, 2]);
 });
 
@@ -467,6 +474,12 @@ test("a sound whose channels have no place for ffmpeg is read, each on its side,
     assert.deepEqual(heard(path.join(dir, "tape.mov")).slice(0, 2), [left, right]);
     assert.deepEqual(heard(made("unused.mov", [four], [0, 0, 0, 0])).slice(0, 2), [left, right]);
   } else assert.equal(said, undefined);
+  // A third one the file gives no name ffmpeg knows is heard too.
+  const third = made("third.mov", [`${two}|${tone(2000)}`], [1, 2, 42]);
+  if (/UNK/.test(tracks(third)[0].layout)) {
+    const [low, high, more] = heard(third);
+    assert.ok(low[0] > 0.19 && low[1] < 0.01 && high[1] > 0.19 && high[0] < 0.01 && more[0] > 0.1 && Math.abs(more[0] - more[1]) < 0.002, JSON.stringify([low, high, more]));
+  }
   // One alone behind is on both sides.
   const [one, other, behind] = heard(made("part.mov", [`${two}|0|${tone(2000)}:c=FL+FR+FC+BL`]));
   assert.ok(one[0] > 5 * one[1] && other[1] > 5 * other[0] && behind[0] > 0.05 && Math.abs(behind[0] - behind[1]) < 0.002, JSON.stringify([one, other, behind]));
@@ -476,18 +489,49 @@ test("a sound whose channels have no place for ffmpeg is read, each on its side,
   assert.deepEqual(heard(made("lefts.mov", [`${tone(300)}:c=FL`, `${tone(1000)}:c=FL`])).slice(0, 2), [[0.2, 0.2], [0.2, 0.2]]);
 });
 
-test("ffmpeg's AAC encoder takes each set of channels that is said to be one it takes, and what is given a place becomes one", { skip: missing }, () => {
-  const all = AAC_TAKES.split("|");
+test("of a left and a right track one of which holds nothing, or hardly more, both are on both sides", () => {
+  const one = (name) => ({ channels: 1, layout: name && `1 channels (${name})` });
+  const [left, right, middle, stereo] = [one("FL"), one("FR"), one("FC"), { channels: 2, layout: "stereo" }];
+  assert.deepEqual(lopsided([left, right], [-20, -26]), []);
+  assert.deepEqual(lopsided([left, right], [-20, -58]), [left, right]);
+  assert.deepEqual(lopsided([stereo, right, middle, left], [-20, null, -20, -31]), [right, left]);
+  // The louder of two left ones counts, and nothing is said of any that are no such two.
+  assert.deepEqual(lopsided([left, right, left, right], [-60, -20, -22, null]), []);
+  for (const [tracks, loud] of [[[left, right], [null, null]], [[left, left], [-20, null]], [[left, middle], [-20, null]], [[stereo, stereo], [-20, null]]]) assert.deepEqual(lopsided(tracks, loud), []);
+  const marked = [left, right].map((track) => ({ ...track, both: true }));
+  assert.deepEqual([[left, right], marked].map((tracks) => tracks.map((track) => ownSide(track, tracks))), [["left", "right"], [null, null]]);
+});
+
+test("a sound in each of these sets of channels is read back from an AAC as it was, and what is given a place becomes one", { skip: missing }, (t) => {
   const film = "6 channels (FL+FC+FR+SL+SR+LFE)";
-  // One ffmpeg codes a tenth of a second of each, all in one file.
-  const coded = (sets) => spawnSync("ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", ...sets.flatMap(([from]) => ["-f", "lavfi", "-t", "0.1", "-i", `anullsrc=r=48000:cl=${from}`]), ...sets.flatMap(([, how], n) => ["-map", `${n}:a`, `-filter:a:${n}`, how]), "-c:a", "aac", "-f", "matroska", "-"], { maxBuffer: 1 << 26 });
-  const taken = coded(all.map((set) => [set, "anull"]));
-  assert.equal(taken.status, 0, String(taken.stderr));
-  assert.ok(all.every((layout) => aacTakes({ layout })) && aacTakes({}) && aacTakes({ layout: "unknown" }));
-  assert.deepEqual([film, "1 channels (FL)", "2 channels (BL+BR)", "5.1.4"].filter((layout) => aacTakes({ layout })), []);
-  // The six of a film, which ffmpeg from 7 on reads in their own order, and a pair behind.
-  const brought = coded([["FL+FR", `channelmap=map=0|1:channel_layout=BL+BR,${placed({ layout: "2 channels (BL+BR)" })},aformat=channel_layouts=${AAC_TAKES}`], ["5.1(side)", `aformat=channel_layouts=${AAC_TAKES}`]]);
-  assert.equal(brought.status, 0, String(brought.stderr));
+  assert.ok(AAC_KEEPS.every((layout) => aacKeeps({ layout })) && aacKeeps({}) && aacKeeps({ layout: "unknown" }));
+  assert.deepEqual([film, "1 channels (FL)", "2 channels (BL+BR)", "5.1.4", "2.1", "quad", "quad(side)", "5.1(side)"].filter((layout) => aacKeeps({ layout })), []);
+  // A tone in each channel, low enough for the one of the bass, half a second of each set.
+  const file = path.join(folder(t), "sets.mp4");
+  const wide = (layout) => ({ mono: 1, stereo: 2 })[layout] || layout.split(".").reduce((sum, n) => sum + Number(n), 0);
+  const tones = (n) => Array.from({ length: n }, (_, i) => `0.1*sin(2*PI*${60 + 20 * i}*t)`).join("|");
+  const sets = [...AAC_KEEPS.map((layout) => [layout, `aevalsrc=${tones(wide(layout))}:s=48000:d=0.6:c=${layout}`]),
+    // A pair behind, brought to one of them.
+    ["stereo", `aevalsrc=${tones(2)}:s=48000:d=0.6:c=BL+BR,${placed({ layout: "2 channels (BL+BR)" })},aformat=channel_layouts=${AAC_KEEPS.join("|")}`]];
+  const made = spawnSync("ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", ...sets.flatMap(([, how]) => ["-f", "lavfi", "-i", how]), ...sets.flatMap((_, n) => ["-map", `${n}:a`]), "-c:a", "aac", "-aac_coder", "twoloop", "-b:a", "256k", file]);
+  assert.equal(made.status, 0, String(made.stderr));
+  const named = spawnSync("ffprobe", ["-v", "error", "-show_entries", "stream=channel_layout", "-of", "csv=p=0", file], { encoding: "utf8" }).stdout.trim().split(/\s+/);
+  assert.deepEqual(named, sets.map(([layout]) => layout));
+  for (const [n, [layout]] of sets.entries()) {
+    const wides = wide(layout);
+    const { stdout } = spawnSync("ffmpeg", ["-nostdin", "-v", "error", "-i", file, "-map", `0:${n}`, "-f", "f32le", "-"], { maxBuffer: 1 << 26 });
+    const x = new Float32Array(new Uint8Array(stdout).buffer);
+    // Which channels hold tone i, over 0.5 s, in which each of them has whole waves.
+    const holds = (i) => Array.from({ length: wides }, (_, c) => c).filter((c) => {
+      let [a, b] = [0, 0];
+      for (let at = 2400; at < 26400; at++) {
+        a += x[at * wides + c] * Math.sin((2 * Math.PI * (60 + 20 * i) * at) / 48000);
+        b += x[at * wides + c] * Math.cos((2 * Math.PI * (60 + 20 * i) * at) / 48000);
+      }
+      return Math.hypot(a, b) / 12000 > 0.03;
+    });
+    assert.deepEqual(Array.from({ length: wides }, (_, i) => holds(i)), Array.from({ length: wides }, (_, i) => [i]), `${layout}, ${n}`);
+  }
 });
 
 test("a meter hears a sound shorter than the four tenths of a second it reads at a time, and one behind the last whole tenth", { skip: missing }, () => {
@@ -612,6 +656,8 @@ test("a sound that is read as its packets come is laid on its clock where it lea
   };
   assert.deepEqual([apart({}), apart({ 900: 0.0853 }), apart({ 900: 1.2 }), apart({ 900: 1.2, 1500: 0.03 })], [null, 0.005, 0.005, 0.005]);
   assert.deepEqual([apart({ 900: 7200 }), apart({ [2000 - Math.round(2.9 / LONG)]: 0.05 }), apart({}, 2)], [null, null, null]);
+  // An MP4 written into a pipe states its first packet longer, and joined clips overlap.
+  assert.deepEqual([apart({ 1: 0.0453 }), apart({ 400: -0.0213, 800: -0.0213 }), apart({ 1: 0.0453, 900: 0.0853 }), apart({ 400: -0.0213, 900: 0.0853 })], [null, null, 0.005, 0.005]);
 });
 
 test("a sound whose times waver or drift is put right only by more than that", () => {

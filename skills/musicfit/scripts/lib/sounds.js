@@ -9,7 +9,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { RATE, run, decode, measure, where, opening } = require("./audio");
 const { blocks } = require("./breathe");
-const { statedSound, heardOf, readable, noDecoder, soundEnd, PAUSE_MOST, TO_METER, Sides, sideOf, toBoth, sideWords, ownSide, tracksWords, inWords } = require("./tracks");
+const { statedSound, heardOf, readable, noDecoder, soundEnd, PAUSE_MOST, TO_METER, Sides, sideOf, toBoth, sideWords, ownSide, lopsided, tracksWords, inWords } = require("./tracks");
 const { ownLines } = require("./unread");
 const { beside, channelsIn, lengthIn, PAST, LENGTH_MOST } = require("./video");
 
@@ -118,7 +118,7 @@ async function levelOf(x) {
 // ffmpeg gives one channel to both sides 3 dB down, which is put back here, as a
 // player has it on both as it is. Alone it stays as ffmpeg gives it, as before. One that
 // is called the left beside one called the right is on that side alone (ownSide() in
-// tracks.js).
+// tracks.js), but where the other holds next to nothing (lopsided()).
 //
 // One that is on one side alone, or whose two sides take each other away, is brought to
 // both (tracks.js): `sides`, a Map a caller gives for a file, holds which one each such
@@ -195,8 +195,10 @@ async function decodeHeard(file, sounds, how = {}) {
     });
     sum = longer;
   }
-  // Where one was found silent, the other of two sides is on both.
-  const same = plays.every((one) => one.level === null || ownSide(one, plays) === ownSide(one, playing(sounds)));
+  // Where one was found silent, or hardly more, the other of two sides is on both.
+  const pair = lopsided(plays, plays.map(({ level }) => level)).filter(({ level }) => level !== null);
+  for (const one of pair) one.both = true;
+  const same = !pair.length && plays.every((one) => one.level === null || ownSide(one, plays) === ownSide(one, playing(sounds)));
   return several(sounds) && same ? sum : decodeHeard(file, sounds, how);
 }
 

@@ -450,9 +450,13 @@ test("a sound whose channels ffmpeg's converter has no place for is heard, each 
   const half = at("pair-half.mov");
   ffmpeg(["-i", pair, "-f", "lavfi", "-i", "aevalsrc=0:s=48000:d=4:c=FR", "-map", "0:v", "-map", "0:a:0", "-map", "1:a", "-map", "0:a:1", "-c:v", "copy", "-c:a", "pcm_s16le", "-filter:a:2", "aformat=channel_layouts=mono", "-disposition:a", "default", half]);
   assert.deepEqual(where(under(half).video, 2), [[0, 1], [0, 1]]);
+  // One microphone on a recorder with two inputs: its voice on the left one, on the right next to nothing.
+  const hiss = at("pair-hiss.mov");
+  ffmpeg(["-i", pair, "-map", "0", "-c:v", "copy", "-c:a", "pcm_s16le", "-filter:a:1", "volume=-34dB", "-disposition:a", "default", hiss]);
+  assert.deepEqual(where(under(hiss).video, 2), [[0, 1], []]);
 });
 
-test("a voice in a file of its own that lost some packets keeps its time behind them, and a gap in a song is closed up as ever", async () => {
+test("a voice in a file of its own that lost some packets keeps its time behind them, one that lost none is read as it comes, and a gap in a song is closed up as ever", async () => {
   // A tone, then a voice half a second into the next part, which begins 0.08 or 0.5 s after
   // the tone's end.
   const part = (name, sound) => {
@@ -466,15 +470,18 @@ test("a voice in a file of its own that lost some packets keeps its time behind 
     for (let t = 0.5; t < 3; t += 0.001) if (level("lost", VOICE, t, t + 0.01) > later / 2) return t + 0.005;
     return Infinity;
   };
+  // The sound by the times of its packets.
+  const strict = (file) => {
+    const { stdout } = spawnSync(FFMPEG, ["-nostdin", "-v", "error", "-i", file, "-af", "aresample=48000:async=1:first_pts=0:min_hard_comp=0.001", "-ac", "2", "-f", "f32le", "-"], { maxBuffer: 1 << 28 });
+    return new Float32Array(new Uint8Array(stdout).buffer);
+  };
   const ends = [];
   for (const duration of [1.08, 1.5]) {
     const list = at(`lost-${duration}.txt`);
     fs.writeFileSync(list, [a, `duration ${duration}`, b].join("\n"));
     const file = at(`lost-${duration}.m4a`);
     ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-c", "copy", file]);
-    // Where the voice is by the times of its packets.
-    const strict = spawnSync(FFMPEG, ["-nostdin", "-v", "error", "-i", file, "-af", "aresample=48000:async=1:first_pts=0:min_hard_comp=0.001", "-ac", "2", "-f", "f32le", "-"], { maxBuffer: 1 << 28 });
-    const held = begin(new Float32Array(new Uint8Array(strict.stdout).buffer));
+    const held = begin(strict(file));
     const voice = await decodeHeard(file, null, { voice: true });
     assert.ok(Math.abs(begin(voice) - held) < 0.004, `the voice begins at ${begin(voice)} s, not at ${held}`);
     const { mix } = run(song(), ["--length", "4", "--voice", file]);
@@ -485,6 +492,19 @@ test("a voice in a file of its own that lost some packets keeps its time behind 
     ends.push(closed);
   }
   assert.ok(Math.abs(ends[0] - ends[1]) < 0.002, ends.join(", "));
+  // An MP4 as a server has ffmpeg write it into a pipe, whose first packet is stated longer
+  // as its picture begins later, and clips joined as they are, which overlap.
+  const piped = at("lost-none.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=2.5", "-i", at("lost-b.m4a"), "-c:v", "libx264", "-bf", "2", "-c:a", "aac", "-movflags", "+frag_keyframe+empty_moov", piped]);
+  const list = at("lost-none.txt");
+  fs.writeFileSync(list, [a, "duration 0.96", b].join("\n"));
+  const joined = at("lost-none.m4a");
+  ffmpeg(["-f", "concat", "-safe", "0", "-i", list, "-c", "copy", joined]);
+  for (const file of [piped, joined]) {
+    const [voice, song] = [await decodeHeard(file, null, { voice: true }), await decodeHeard(file, null)];
+    assert.ok(Math.abs(strict(file).length - song.length) / 96000 > 0.03, `${file} has a step: ${strict(file).length}, ${song.length}`);
+    assert.ok(voice.length === song.length && voice.every((v, k) => v === song[k]), `${file}: ${voice.length} and ${song.length} samples`);
+  }
 });
 
 test("--sound-tracks is refused where it names no track the video has, before any work", () => {
