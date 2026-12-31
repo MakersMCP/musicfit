@@ -15,6 +15,8 @@ const { READS } = require("../skills/musicfit/scripts/lib/media");
 const { encodeAac, probe } = require("../skills/musicfit/scripts/lib/video");
 const { random, voice, writeWav } = require("./synth");
 const { fixture, dir } = require("./helpers");
+const { statedEnd } = require("../skills/musicfit/scripts/lib/tracks");
+const { asNine } = require("./fixtures/nine");
 
 const CLI = path.resolve(__dirname, "../skills/musicfit/scripts/musicfit.js");
 const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
@@ -27,7 +29,7 @@ const NO_KIND = `it is not a kind of file musicfit reads, or it is cut short or 
 // -fps_mode. Its help lists the options it takes.
 const FPS_MODE = /^-fps_mode\b/m.test(spawnSync(FFMPEG, ["-hide_banner", "-h", "long"], { encoding: "utf8" }).stdout) ? "-fps_mode" : "-vsync";
 
-const cli = (args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+const cli = (args, env = process.env) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", env });
 const at = (name) => path.join(dir, name);
 
 function ffmpeg(args) {
@@ -1671,12 +1673,25 @@ test("a recording whose last picture is stored ahead of one shown before it ends
   ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-vf", "select='eq(n,0)+eq(n,20)+eq(n,50)+eq(n,120)+eq(n,299)'", FPS_MODE, "vfr", "-c:v", "libx264", "-bf", "1", "-x264-params", "b-adapt=0", "-pix_fmt", "yuv420p", late]);
   const { seconds, frames } = await probe(late);
   assert.ok(frames === 5 && seconds > 11.999 && seconds < 12.38, `${frames} frames, ${seconds} s`);
-  const run = cli([fixture("house").file, "--length", String(seconds), "--video", late, "--out", at("last-ahead")]);
-  assert.equal(run.status, 0, run.stderr);
-  const made = fs.readFileSync(path.join(at("last-ahead"), "video.mp4"));
-  const says = made.readUInt32BE(made.indexOf("elst") + 12) / made.readUInt32BE(made.indexOf("mvhd") + 16);
-  assert.ok(Math.abs(says - seconds) < 0.03, `${says} of ${seconds}`);
-  assert.deepEqual(packets(path.join(at("last-ahead"), "video.mp4")), packets(late));
+  // One whose every picture says how long it stands, made again by ffmpeg, has those
+  // times beside its packets, on any version. ffmpeg 9.1 has 7.16 s beside the one stored
+  // last, the time until the next one is shown.
+  const [each, again] = [at("last-each.mp4"), at("last-again.mp4")];
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-vf", "select='eq(n,0)+eq(n,20)+eq(n,50)+eq(n,120)+eq(n,299)'", FPS_MODE, "vfr", "-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p", each]);
+  ffmpeg(["-i", each, FPS_MODE, "vfr", "-c:v", "libx264", "-bf", "1", "-x264-params", "b-adapt=0", "-pix_fmt", "yuv420p", again]);
+  const sets = /^ +-duration /m.test(ffmpeg(["-h", "bsf=setts"]).stdout);
+  for (const [name, video, env] of [["last-ahead", late], ["last-nine", late, asNine(dir)], ["last-again", again]]) {
+    const run = cli([fixture("house").file, "--length", seconds < 12.01 ? "12" : String(seconds), "--video", video, "--out", at(name)], env);
+    assert.equal(run.status, 0, run.stderr);
+    const { length } = cuesOf(at(name)).video;
+    assert.ok(length > 11.999 && length < 12.38, `${name}: ${length}`);
+    const made = path.join(at(name), "video.mp4");
+    const fd = fs.openSync(made);
+    const { lasts, until } = statedEnd(fd);
+    fs.closeSync(fd);
+    assert.ok(Math.abs(until - length) < (sets ? 0.03 : 0.38) && lasts < 0.41, `${name}: ${lasts} to ${until} of ${length}`);
+    assert.deepEqual(packets(made), packets(video));
+  }
   // One whose file says that its last picture stands for two seconds is that long.
   const on = at("last-on.mp4");
   ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-vf", "select='eq(n,0)+eq(n,20)+eq(n,50)+eq(n,120)+eq(n,299)'", FPS_MODE, "vfr", "-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p", on]);
@@ -1712,8 +1727,8 @@ function unheard(file, marks = false) {
       const alone = id.value === 0xa3 && bytes[size.next] === 0x82;
       if (id.value === 0x18538067 || id.value === 0x1f43b675) walk(size.next, to);
       else if (alone || (id.value === 0xa0 && bytes[number(number(size.next, true).next, false).next] === 0x82)) {
-        assert.ok(alone || !marks, "a block in a group");
-        if (marks) bytes[size.next + 3] &= 0x7f;
+        // ffmpeg 9.1 puts the last one into a group, which is taken out in either case.
+        if (marks && alone) bytes[size.next + 3] &= 0x7f;
         else bytes[at] = 0xec;
         blocks++;
       }

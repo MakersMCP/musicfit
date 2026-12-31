@@ -16,6 +16,7 @@ const path = require("node:path");
 const { RATE, run, gone, where, opening, reason, quoted } = require("./audio");
 const { damaged, boxes, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 const { writerOf } = require("./matroska");
+const { statedEnd, lastStands } = require("./tracks");
 
 const num = (x, digits) => String(Number(x.toFixed(digits)));
 
@@ -209,6 +210,20 @@ function unread(file, said, layout) {
   return null;
 }
 
+// What the index of an MP4 or a MOV says of its picture's end (tracks.js statedEnd()),
+// or null.
+function endOf(at) {
+  let fd = null;
+  try {
+    fd = fs.openSync(at, "r");
+    return statedEnd(fd);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
 // The video's picture as its packets give it: how long it is, its frames,
 // its frame rate and whether that holds steady, the codec of its picture,
 // its sound streams (see beside()), how many subtitle streams it has,
@@ -257,12 +272,15 @@ async function probe(file) {
   let frames = 0;
   const packets = [];
   const hidden = [];
+  // Whether the file ends with such a one.
+  let ends = false;
   for (const line of crc.split("\n")) {
     if (!/^\d/.test(line)) continue;
     const fields = line.split(",").map((s) => s.trim());
     const flags = fields.map((f) => /^F=0x([0-9a-f]+)$/i.exec(f)).find(Boolean);
     const [, dts, pts, duration] = fields.map(Number);
-    if (flags && parseInt(flags[1], 16) & 4) {
+    ends = Boolean(flags && parseInt(flags[1], 16) & 4);
+    if (ends) {
       hidden.push({ at: pts, dts });
       continue;
     }
@@ -277,20 +295,21 @@ async function probe(file) {
   const durations = packets.map((p) => p.duration).filter((d) => d > 0);
   const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
   const step = gaps.length ? middle(gaps) : durations.length ? middle(durations) : 0;
-  // An MP4 or a MOV says of a packet how long it is until the next one is
-  // decoded. That is how long its picture is shown only where they are stored
-  // in the order they are shown in: of a recording that ffmpeg left the
-  // repeated frames out of, the last picture can be followed by one shown
-  // before it, and seconds stand beside it that are no time of its own. The
-  // file's last packet alone has its own length there, and no picture stands
-  // longer after the last one comes.
-  const own = format === "mov" && packets.length ? packets[packets.length - 1].duration : 0;
+  // How long the last picture stands an MP4 or a MOV says beside its packet only
+  // where tracks.js lastStands() finds it so. Any other file says it of each.
   let first = Infinity;
   let last = -Infinity;
+  let final = { at: -Infinity, duration: 0 };
+  let before = false;
   for (const p of packets) {
     first = Math.min(first, p.at);
-    const stands = own > 0 ? Math.min(p.duration, own) : p.duration;
-    last = Math.max(last, p.at + (stands > 0 ? stands : step));
+    last = Math.max(last, p.at + (p.duration > 0 ? p.duration : step));
+    before = p.at < final.at;
+    if (p.at > final.at) final = p;
+  }
+  if (format === "mov" && packets.length) {
+    const its = { at: final.at * unit, own: final.duration * unit, tail: packets[packets.length - 1].duration * unit, before: before && !ends };
+    last = final.at + (lastStands(its, endOf(at)) / unit || step);
   }
   // Where the picture starts on the video's timeline, and how long it is
   // from its first frame.
@@ -365,8 +384,9 @@ async function probe(file) {
     // file's length alone says how long that one stands, else null.
     stands: stands ? { frame: frames - 1, at: (times[times.length - 1] - first) * unit } : null,
     start,
-    // Whether a packet says that its picture stands well past that end (see `own`).
-    over: packets.some((p) => (p.at + p.duration - last) * unit > 0.05),
+    // How long the last picture stands, where a packet says that its own does so well
+    // past that end, else 0.
+    over: packets.some((p) => (p.at + p.duration - last) * unit > 0.05) ? (last - final.at) * unit : 0,
     // When each picture is decoded, from the first one shown, that the file
     // holds past the end an editor cut the video to, and hides.
     past: hidden.filter(({ at, dts }) => at > times[times.length - 1] && dts > -1e15).map(({ dts }) => (dts - first) * unit),
@@ -497,18 +517,21 @@ async function encodeAac(samples, file) {
 // frame until the sound is over.
 // A packet whose own length goes `over` the video's end (see probe()) is given
 // the time to that end the same way, as the file would say that its picture
-// stands there for seconds after the sound.
+// stands there for seconds after the sound: `over` is how long the last one stands, and
+// the file's last packet, where that is another one, then lasts no longer either, as
+// whoever reads the file next takes the last picture's length from it.
 // An editor can cut a video to its end without coding it again: the file still
 // holds the pictures `past` that end, and hides them. ffmpeg copies all of them,
 // and before its version 9 they were shown again, so the copy ends where the
 // video does, and its sound. The few that its last pictures are decoded from
 // come along.
-async function mux(file, sound, out, { picture, comment, start, stands = null, over = false, seconds, past = [] }) {
+async function mux(file, sound, out, { picture, comment, start, stands = null, over = 0, seconds, past = [] }) {
   const tag = picture === "hevc" ? ["-tag:v", "hvc1"] : [];
   const cut = past.some((at) => at >= seconds) ? ["-t", seconds.toFixed(6)] : [];
   const copy = (more) => run(["-v", "error", "-copyts", "-itsoffset", (-start).toFixed(6), ...opening(file).input, "-f", "mov", "-i", path.basename(sound), "-map", "0:V:0", "-map", "1:a:0", "-c", "copy", ...more, ...cut, ...tag, "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-metadata", `comment=${comment}`, "-movflags", "+faststart", "-n", where(out)], null, { writes: where(out), cwd: path.dirname(sound) });
   const which = stands ? `eq(N,${stands.frame})` : over ? `lt(PTS*TB,${seconds})*gt((PTS+DURATION)*TB,${seconds})` : "";
-  const holds = which && ["-bsf:v", `setts=pts=PTS:dts=DTS:duration='if(${which},${seconds}/TB-PTS,DURATION)'`];
+  const rest = over && !stands ? `if(eq(NEXT_DTS,NOPTS),min(DURATION,${over.toFixed(6)}/TB),DURATION)` : "DURATION";
+  const holds = which && ["-bsf:v", `setts=pts=PTS:dts=DTS:duration='if(${which},${seconds}/TB-PTS,${rest})'`];
   const held = holds && (await copy(holds).then(() => true, (err) => {
     if (err.stopped || err.unstarted) throw err;
     fs.rmSync(where(out), { force: true });
