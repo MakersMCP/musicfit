@@ -17,6 +17,7 @@ const { RATE, run, gone, where, opening, reason, quoted } = require("./audio");
 const { damaged, boxes, ownLines, noStream, noIndex, indexError, refusedByBoxes, noData, unopened, unnamed } = require("./unread");
 const { writerOf } = require("./matroska");
 const { statedEnd, lastStands } = require("./tracks");
+const { playersOf, commandOf } = require("./players");
 
 const num = (x, digits) => String(Number(x.toFixed(digits)));
 
@@ -135,10 +136,11 @@ async function commentOf(input) {
   return "";
 }
 
-// What ffmpeg lists of the video that `input` opens, "" where it cannot.
-async function listed(input) {
+// What ffmpeg lists of the video that `input` opens, "" where it cannot. `bare` are options
+// for what it writes, where the video's tags are to stay out of that.
+async function listed(input, ...bare) {
   try {
-    return (await run(["-v", "info", "-nostats", ...input, "-map", "0:V:0", "-c", "copy", "-fs", "1", "-f", "framecrc", "pipe:1"])).stderr;
+    return (await run(["-v", "info", "-nostats", ...input, "-map", "0:V:0", ...bare, "-c", "copy", "-fs", "1", "-f", "framecrc", "pipe:1"])).stderr;
   } catch (err) {
     if (err.unstarted || err.stopped) throw err;
     return "";
@@ -146,11 +148,13 @@ async function listed(input) {
 }
 
 // How the picture is stored, by the line ffmpeg gives of the one it copies: { pixFmt,
-// transfer, fields }, as ffprobe calls them. H.264 and HEVC are not asked: nothing is said
-// of those (see players.js).
+// transfer, fields }, as ffprobe calls them. HEVC is not asked: nothing is said of it (see
+// players.js). A tag of the video's is anybody's words and can hold such a line, so what
+// is written gets none of them, and the last list ffmpeg gives is the one of that.
 async function storedAs(input, codec) {
-  if (/^(?:h264|hevc)$/.test(codec)) return {};
-  const [, line = ""] = /^Output #0[^]*?^ +Stream #0:0[^\n]*?: Video: ([^\n]*)/m.exec(await listed(input)) || [];
+  if (codec === "hevc") return {};
+  const said = await listed(input, "-map_metadata", "-1", "-map_chapters", "-1");
+  const [, line = ""] = /\n +Stream #0:0[^\n]*?: Video: ([^\r\n]*)/.exec(said.slice(said.lastIndexOf("\nOutput #0, "))) || [];
   const [, pixFmt = ""] = /^[^,]*, (\w+)/.exec(line) || [];
   const [transfer = ""] = /\b(?:smpte2084|arib-std-b67)\b/.exec(line) || [];
   const [, field] = /\b(top|bottom) (?:coded )?first\b/.exec(line) || [];
@@ -282,12 +286,15 @@ async function probe(file) {
   const tb = /^#tb 0: (\d+)\/(\d+)/m.exec(crc);
   const unit = tb ? Number(tb[1]) / Number(tb[2]) : 0;
   let frames = 0;
+  // All it holds, the hidden ones too.
+  let stored = 0;
   const packets = [];
   const hidden = [];
   // Whether the file ends with such a one.
   let ends = false;
   for (const line of crc.split("\n")) {
     if (!/^\d/.test(line)) continue;
+    stored++;
     const fields = line.split(",").map((s) => s.trim());
     const flags = fields.map((f) => /^F=0x([0-9a-f]+)$/i.exec(f)).find(Boolean);
     const [, dts, pts, duration] = fields.map(Number);
@@ -323,6 +330,11 @@ async function probe(file) {
     const its = { at: final.at * unit, own: final.duration * unit, tail: packets[packets.length - 1].duration * unit, before: before && !ends };
     last = final.at + (lastStands(its, endOf(at)) / unit || step);
   }
+  // A recorder that says nothing of its rate gives the last one no time to stand, or a
+  // thousandth of a second, and no player shows such a one: it gets a step, a tenth of a
+  // second at most.
+  const brief = format !== "mov" && packets.length > 1 && !(final.duration * unit > 0.0015) && step * unit > 0.0015;
+  if (brief) last = final.at + Math.min(step, 0.1 / unit);
   // Where the picture starts on the video's timeline, and how long it is
   // from its first frame.
   const start = Number.isFinite(first) ? first * unit : 0;
@@ -355,6 +367,7 @@ async function probe(file) {
   const constant = gaps.every((g, i) => steps[i] >= 1 && Math.abs(g - steps[i] * period) <= tolerance);
   const places = steps.reduce((sum, k) => sum + k, 0);
 
+  if (format === "avi" && (await reordered(input))) throw await untimed(name, input, picture.codec_id);
   try {
     await run(["-v", "error", ...input, "-map", "0:V:0", "-c", "copy", "-frames:v", "1", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+delay_moov", "pipe:1"]);
   } catch (err) {
@@ -395,6 +408,10 @@ async function probe(file) {
     // Which of its frames is the last, from 0, and when it comes, where the
     // file's length alone says how long that one stands, else null.
     stands: stands ? { frame: frames - 1, at: (times[times.length - 1] - first) * unit } : null,
+    // The last one the file stores, from 0, which mux() has to give the time to the end
+    // where the last picture has none of its own, else null; and where that picture comes.
+    brief: brief ? stored - 1 : null,
+    final: { frame: stored - 1, at: (times[times.length - 1] - first) * unit },
     start,
     // How long the last picture stands, where a packet says that its own does so well
     // past that end, else 0.
@@ -413,6 +430,25 @@ async function probe(file) {
   };
 }
 
+// An AVI says of none of its frames when it is shown. Where it stores some in another
+// order than they are shown in, those that need a later one to be decoded (B), as most
+// H.264 does, a copy into an MP4 would show them in the stored one. Whether one of the
+// first 250 is such a one.
+async function reordered(input) {
+  try {
+    return /^\d/m.test(await framecrc(["-v", "error", ...input, "-map", "0:V:0", "-vf", "trim=end_frame=250,select='eq(pict_type,B)'", "-frames:v", "1"]));
+  } catch (err) {
+    if (err.unstarted || err.stopped) throw err;
+    return false;
+  }
+}
+// The refusal of such a one, with the command of a copy.
+async function untimed(name, input, codec) {
+  const [{ sounds }, how] = await Promise.all([beside(input), storedAs(input, codec)]);
+  const { copy } = playersOf({ name, format: "avi", codec, sounds: sounds.map((one) => one.codec), channels: sounds.length ? sounds[0].channels : 0, ...how });
+  return new Error(`${name} stores frames in another order than they are shown in, and an AVI says of none when it is shown, so a copy of them would play out of order: give --video a copy in an MP4${copy ? `. In its folder, this makes one: ${commandOf(name, copy)}` : ""}`);
+}
+
 // What --length takes, in seconds: 1 second to an hour. musicfit.js checks
 // it with the numbers written out, and a test holds these to those.
 const LENGTH_LEAST = 1;
@@ -428,9 +464,11 @@ const LENGTH_MOST = 3600;
 // hour or under a second, where no length --length takes comes within a
 // frame of it, and it is refused for that. The video is named in quotes,
 // on one line (see quoted() in audio.js), apart from the length to give.
-function fits(info, length, fps) {
-  const frame = 1 / info.fps + 1e-6;
-  const near = (seconds) => Math.abs(info.seconds - seconds) <= frame;
+// `sound` is where its own sound ends, given where the video can run to there
+// too (see runsOn() in sounds.js), else 0.
+const within = (info, length) => Math.abs(info.seconds - length) <= 1 / info.fps + 1e-6;
+function fits(info, length, fps, sound = 0) {
+  const near = (seconds) => within(info, seconds);
   if (near(length)) return;
   const counted = info.constant && !info.stands ? ` (${info.frames} frames at ${fpsText(info.fps)} fps)` : "";
   const give = Math.min(Math.max(info.seconds, LENGTH_LEAST), LENGTH_MOST);
@@ -440,7 +478,7 @@ function fits(info, length, fps) {
     if (info.seconds > LENGTH_MOST) throw new Error(`${long}, longer than the hour --length takes at most: give --video a cut of an hour or less`);
     throw new Error(`${long}, shorter than the 1 second --length takes at least, so musicfit makes no fit under it`);
   }
-  throw new Error(`${quoted(info.name)} is ${info.seconds.toFixed(2)} s long${counted} and --length is ${length.toFixed(2)} s: give --length ${offer}${inFrames(info, fps, near)}`);
+  throw new Error(`${quoted(info.name)} is ${info.seconds.toFixed(2)} s long${counted} and --length is ${length.toFixed(2)} s: give --length ${offer}${inFrames(info, fps, near)}${sound ? `, or ${num(sound, 3)}, where its own sound ends` : ""}`);
 }
 
 // The video's length beside the end of what --length takes that it is
@@ -527,7 +565,10 @@ async function encodeAac(samples, file) {
 // the times of every packet named beside it, as setts by itself puts a packet's
 // decoding time in the place of the time it is shown at. ffmpeg 4.4's setts sets
 // no length: the picture then ends before the sound, and Chrome holds its last
-// frame until the sound is over.
+// frame until the sound is over. A last frame that stands for no time at all in the
+// video (`brief`, see probe()) is given the time to its end so too. ffmpeg 4.4 writes
+// it as one that no player shows, but reads it back from there with a frame's
+// length, which a second copy then keeps.
 // A packet whose own length goes `over` the video's end (see probe()) is given
 // the time to that end the same way, as the file would say that its picture
 // stands there for seconds after the sound: `over` is how long the last one stands, and
@@ -538,11 +579,12 @@ async function encodeAac(samples, file) {
 // and before its version 9 they were shown again, so the copy ends where the
 // video does, and its sound. The few that its last pictures are decoded from
 // come along.
-async function mux(file, sound, out, { picture, comment, start, stands = null, over = 0, seconds, past = [] }) {
+async function mux(file, sound, out, { picture, comment, start, stands = null, brief = null, over = 0, seconds, past = [] }) {
   const tag = picture === "hevc" ? ["-tag:v", "hvc1"] : [];
   const cut = past.some((at) => at >= seconds) ? ["-t", seconds.toFixed(6)] : [];
-  const copy = (more) => run(["-v", "error", "-copyts", "-itsoffset", (-start).toFixed(6), ...opening(file).input, "-f", "mov", "-i", path.basename(sound), "-map", "0:V:0", "-map", "1:a:0", "-c", "copy", ...more, ...cut, ...tag, "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-metadata", `comment=${comment}`, "-movflags", "+faststart", "-n", where(out)], null, { writes: where(out), cwd: path.dirname(sound) });
-  const which = stands ? `eq(N,${stands.frame})` : over ? `lt(PTS*TB,${seconds})*gt((PTS+DURATION)*TB,${seconds})` : "";
+  const copy = (more, from = ["-copyts", "-itsoffset", (-start).toFixed(6), ...opening(file).input]) => run(["-v", "error", ...from, "-f", "mov", "-i", path.basename(sound), "-map", "0:V:0", "-map", "1:a:0", "-c", "copy", ...more, ...cut, ...tag, "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1", "-metadata", `comment=${comment}`, "-movflags", "+faststart", "-n", where(out)], null, { writes: where(out), cwd: path.dirname(sound) });
+  const tail = stands ? stands.frame : brief;
+  const which = tail !== null ? `eq(N,${tail})` : over ? `lt(PTS*TB,${seconds})*gt((PTS+DURATION)*TB,${seconds})` : "";
   const rest = over && !stands ? `if(eq(NEXT_DTS,NOPTS),min(DURATION,${over.toFixed(6)}/TB),DURATION)` : "DURATION";
   const holds = which && ["-bsf:v", `setts=pts=PTS:dts=DTS:duration='if(${which},${seconds}/TB-PTS,${rest})'`];
   const held = holds && (await copy(holds).then(() => true, (err) => {
@@ -551,6 +593,12 @@ async function mux(file, sound, out, { picture, comment, start, stands = null, o
     return false;
   }));
   if (!held) await copy([]);
+  if (!held && brief !== null) {
+    const first = path.join(path.dirname(sound), "video.first.mp4");
+    fs.renameSync(where(out), first);
+    await copy([], ["-f", "mov", "-i", path.basename(first)]);
+    fs.rmSync(first);
+  }
   // Read back, every packet of it, before the run may put it in place: an
   // MP4 whose index did not get written is no video, whatever ffmpeg said.
   let why = null;
@@ -565,4 +613,4 @@ async function mux(file, sound, out, { picture, comment, start, stands = null, o
   if (why) throw new Error(`The video.mp4 this run wrote cannot be read back (${why}), so it was not put in place`);
 }
 
-module.exports = { probe, beside, channelsIn, lengthIn, unread, fits, pastEnd, encodeAac, mux, mark, fpsText, PAST, LENGTH_LEAST, LENGTH_MOST };
+module.exports = { probe, beside, channelsIn, lengthIn, unread, fits, within, pastEnd, encodeAac, mux, mark, fpsText, PAST, LENGTH_LEAST, LENGTH_MOST };

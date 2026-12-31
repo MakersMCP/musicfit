@@ -225,6 +225,30 @@ async function ownSound(file, n, start, sounds, sides) {
   return { L, R, over: Math.max(0, x.length / 2 - n) / RATE };
 }
 
+// Where the own sound of a video, those tracks of it that are heard, ends on the timeline of
+// its picture (probe()'s `info`), in seconds by its packets, or 0. A browser records a frame of
+// a page only where something moves on it, so the sound can run on past the last one,
+// with the closing words in it. The last picture can stand to there, for 5 s at most: a sound
+// that goes on for longer is no recording's end. Pictures that are cut off behind the
+// last one would show again.
+const RUNS_ON = [0.05, 5];
+async function runsOn(info, { heard }) {
+  if (info.past.length) return 0;
+  let till = 0;
+  for (const { stream } of heard) {
+    try {
+      const { chunks } = await run(["-v", "error", "-copyts", ...opening(info.file).input, "-map", `0:a:${stream}`, "-c", "copy", "-f", "framecrc", "pipe:1"]);
+      const said = Buffer.concat(chunks).toString("utf8");
+      const [, a, b] = /^#tb 0: (\d+)\/(\d+)/m.exec(said) || [0, 0, 1];
+      for (const [, pts, duration] of said.matchAll(/^0, *-?\d+, *(-?\d+), *(\d+),/gm)) till = Math.max(till, ((Number(pts) + Number(duration)) * a) / b - info.start);
+    } catch (err) {
+      if (err.unstarted || err.stopped) throw err;
+    }
+  }
+  const [least, most] = RUNS_ON.map((past) => info.seconds + past);
+  return till > least && till <= most && till <= LENGTH_MOST ? till : 0;
+}
+
 // The notes on a file with more than one sound track, once it is read: which of them
 // the run heard and how loud each of several is, and before that the ones that hold
 // nothing and those that begin too late. Nobody is sent to one that holds nothing, or to
@@ -260,4 +284,4 @@ function tracksNotes(sounds, { who, made, open = true }) {
 const sidesNotes = (sides, sounds, { who, made }) =>
   [...sides].sort(([a], [b]) => a - b).map(([stream, side]) => sideWords(side, sounds && sounds.tracks.length > 1 ? `sound track ${stream + 1} of ${who}` : `${who}'s sound`, `${made} it on both.`));
 
-module.exports = { heardIn, decodeHeard, several, ownSound, tracksNotes, sidesNotes };
+module.exports = { heardIn, decodeHeard, several, ownSound, runsOn, RUNS_ON, tracksNotes, sidesNotes };

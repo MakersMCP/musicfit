@@ -15,7 +15,7 @@ const { READS } = require("../skills/musicfit/scripts/lib/media");
 const { encodeAac, probe } = require("../skills/musicfit/scripts/lib/video");
 const { random, voice, writeWav } = require("./synth");
 const { fixture, dir } = require("./helpers");
-const { copiedWords } = require("../skills/musicfit/scripts/lib/players");
+const { copiedWords, COMMAND } = require("../skills/musicfit/scripts/lib/players");
 const { statedEnd } = require("../skills/musicfit/scripts/lib/tracks");
 const { asNine } = require("./fixtures/nine");
 
@@ -1920,9 +1920,17 @@ test("an HEVC picture is tagged hvc1 in video.mp4, so Apple's players take it", 
   assert.deepEqual(packets(path.join(out, "video.mp4")), packets(hevc));
 });
 
-test("a picture some players do not take in an MP4 is told of, with the command of a copy they take, and one in H.264 is not", () => {
+// The copy that the command at the end of a note makes, run in the note's own folder.
+function copyBy(note, out) {
+  const words = COMMAND.exec(note)[1].match(/"[^"]*"|\S+/g).slice(1).map((one) => one.replace(/^"|"$/g, ""));
+  const copy = spawnSync(FFMPEG, ["-hide_banner", "-nostdin", "-v", "error", "-y", ...words], { cwd: out, encoding: "utf8" });
+  assert.equal(copy.status, 0, copy.stderr);
+  return path.join(out, words[words.length - 1]);
+}
+
+test("a picture some players do not take in an MP4 is told of, with the command of a copy they take, and one in H.264 as every player takes it is not", () => {
   const told = {};
-  for (const [name, codec] of [["told", ["-c:v", "mpeg4", "-q:v", "6"]], ["untold", ["-c:v", "libx264", "-pix_fmt", "yuv420p"]]]) {
+  for (const [name, codec] of [["told", ["-c:v", "mpeg4", "-q:v", "6"]], ["lines", ["-c:v", "libx264", "-pix_fmt", "yuv444p"]], ["untold", ["-c:v", "libx264", "-pix_fmt", "yuv420p"]]]) {
     const out = at(`${name}-fit`);
     const run = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", film(name, { codec }), "--out", out]);
     assert.equal(run.status, 0, run.stderr);
@@ -1931,12 +1939,16 @@ test("a picture some players do not take in an MP4 is told of, with the command 
   }
   const { note, said: summary, line, over, out } = told.told;
   assert.deepEqual([note.length, summary, over], [1, note[0], ""]);
-  assert.match(note[0], /^video\.mp4's picture is MPEG-4, copied as it was: Chrome shows no picture\. This makes a copy that plays there: ffmpeg -i video\.mp4 /);
+  assert.match(note[0], /^video\.mp4's picture is MPEG-4, copied as it was: Chrome shows no picture\. In its folder, this makes a copy that plays there: ffmpeg -i video\.mp4 /);
   assert.ok(note[0].endsWith(line), line);
-  const words = line.match(/"[^"]*"|\S+/g).slice(1).map((one) => one.replace(/^"|"$/g, ""));
-  const copy = spawnSync(FFMPEG, ["-hide_banner", "-nostdin", "-v", "error", ...words], { cwd: out, encoding: "utf8" });
-  assert.equal(copy.status, 0, copy.stderr);
-  assert.match(said(path.join(out, "video-copy.mp4")), /Video: h264 .*yuv420p[\s\S]*Audio: aac/);
+  const copy = copyBy(note[0], out);
+  assert.equal(path.basename(copy), "video-copy.mp4");
+  assert.match(said(copy), /Video: h264 .*yuv420p[\s\S]*Audio: aac/);
+  // ffmpeg by itself makes H.264 in 4:4:4 of pictures, which Windows' own player shows none of.
+  const [lines] = told.lines.note;
+  assert.match(lines, /^video\.mp4's picture is H\.264 in 4:4:4, copied as it was: Windows' own player shows no picture\. In its folder, this makes a copy that plays there: ffmpeg -i video\.mp4 /);
+  assert.equal(told.lines.over, "");
+  assert.match(said(copyBy(lines, told.lines.out)), /Video: h264 .*yuv420p/);
   assert.deepEqual(told.untold, { note: [], said: undefined, line: undefined, over: " as it is", out: told.untold.out });
 });
 
@@ -1947,8 +1959,147 @@ test("the note on a picture goes by how it is stored: ten bits, HDR and two fiel
   assert.equal(copiedWords("video.mp4", { codec: "vp9", ...hdr }), "video.mp4's picture is VP9 in 10 bits, copied as it was: QuickTime Player and an iPhone's Photos do not open it, and Windows' own player shows no picture.");
   const tape = await stored("tape", { ext: "mov", codec: ["-vf", "setfield=tff", "-c:v", "mpeg2video", "-q:v", "4", "-flags", "+ilme+ildct"] });
   assert.deepEqual(tape, { pixFmt: "yuv420p", transfer: "", fields: "tt" });
-  assert.match(copiedWords("video.mp4", { codec: "mpeg2video", ...tape }), / -vf "bwdif=mode=send_frame:deint=all,scale=/);
-  assert.deepEqual(await stored("untold", { codec: ["-c:v", "libx264", "-pix_fmt", "yuv420p"] }), {});
+  assert.match(copiedWords("video.mp4", { codec: "mpeg2video", ...tape }), / -vf "bwdif=mode=send_frame:deint=all,crop=/);
+  assert.deepEqual(await stored("untold", { codec: ["-c:v", "libx264", "-pix_fmt", "yuv420p"] }), { pixFmt: "yuv420p", transfer: "", fields: "" });
+  // The note of a run goes by it too.
+  const out = at("hdr-fit");
+  const run = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", film("hdr"), "--out", out]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(cuesOf(out).warnings.includes(copiedWords("video.mp4", { codec: "vp9", ...hdr })), cuesOf(out).warnings.join("\n"));
+});
+
+test("a video's title says nothing of how its picture is stored, whatever line it holds", async () => {
+  const plain = ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8"];
+  for (const [name, title] of [["said-hdr", "x\u2028  Stream #0:0: Video: vp9, yuv420p10le(tv, smpte2084)"], ["said-words", "x\u2028  Stream #0:0: Video: vp9, It_passed, x"], ["said-output", "x\nOutput #0, mp4, to 'a':\n  Stream #0:0: Video: vp9, yuv444p, top first"]]) {
+    for (const ext of ["mp4", "webm"]) assert.deepEqual((await probe(film(`${name}-${ext}`, { ext, codec: [...plain, "-metadata", `title=${title}`] }))).stored, { pixFmt: "yuv420p", transfer: "", fields: "" }, `${name} ${ext}`);
+  }
+});
+
+test("the copy the note gives keeps the pictures of a recording whose frames come at uneven times, and its last one stands there as long as the file says", () => {
+  // 97 frames 64 to 86 ms apart, the last at 6.7 s, in a file that is 12 s long.
+  const video = recorded("uneven-stands", 12, { at: "N*70+10*mod(N,3)+7*mod(N,5)" });
+  const out = at("uneven-stands-fit");
+  const run = cli([fixture("house").file, "--length", "12", "--video", video, "--out", out]);
+  assert.equal(run.status, 0, run.stderr);
+  const [note] = cuesOf(out).warnings.filter((one) => one.startsWith("video.mp4's picture is "));
+  const copy = copyBy(note, out);
+  // Each of the pictures stands in the copy from its own time on, to half a place of 60 a
+  // second: 9 ms after it comes the copy shows the same.
+  const alike = ffmpeg(["-i", path.join(out, "video.mp4"), "-i", copy, "-lavfi", "[0:v]setpts=PTS+0.009/TB[was];[was][1:v]psnr=f=-", FPS_MODE, FPS_MODE === "-vsync" ? "0" : "passthrough", "-f", "null", "-"]).stdout.split("\n").map((line) => /\bpsnr_avg:([\d.]+|inf)/.exec(line)).filter(Boolean).map((m) => (m[1] === "inf" ? 99 : Number(m[1])));
+  assert.ok(alike.length >= 97 && alike.every((level) => level > 30), alike.join(" "));
+  const [, hours, minutes, seconds] = /Duration: (\d+):(\d+):([\d.]+)/.exec(said(copy)).map(Number);
+  assert.ok(Math.abs(3600 * hours + 60 * minutes + seconds - 12) < 0.1, said(copy));
+  const last = ffmpeg(["-i", copy, "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "pipe:1"]).stdout.split("\n").filter((l) => /^0,/.test(l)).length;
+  assert.ok(Math.abs(last / 60 - 12) < 0.1, `${last} frames`);
+});
+
+// The length an MP4 states of its picture, its first track, which is where its last one ends.
+function standsTo(file) {
+  const bytes = fs.readFileSync(file);
+  return bytes.readUInt32BE(bytes.indexOf("tkhd") + 24) / bytes.readUInt32BE(bytes.indexOf("mvhd") + 16);
+}
+const SETS_LENGTH = /^ +-duration /m.test(ffmpeg(["-h", "bsf=setts"]).stdout);
+
+test("a last picture that stands for no time at all in the file, as a recorder leaves it that says nothing of its rate, is shown in video.mp4", { skip: !/\blibx264\b/.test(spawnSync(FFMPEG, ["-hide_banner", "-encoders"], { encoding: "utf8" }).stdout) && "this ffmpeg has no H.264 encoder" }, () => {
+  const { file: track } = fixture("house");
+  for (const [name, codec, bf] of [["brief", "libx264", "0"], ["brief-b", "libx264", "2"], ["brief-vp9", "libvpx-vp9", null]]) {
+    const video = at(`${name}.mkv`);
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=30:d=9", "-vf", "trim=end_frame=80,settb=1/1000,setpts='N*149+11*mod(N*N,7)'", FPS_MODE, FPS_MODE === "-vsync" ? "0" : "passthrough", "-enc_time_base:v", "1:1000", "-c:v", codec, "-pix_fmt", "yuv420p", ...(bf === null ? ["-deadline", "realtime", "-cpu-used", "8"] : ["-bf", bf]), video]);
+    const bytes = fs.readFileSync(video);
+    const rate = bytes.indexOf(Buffer.from([0x23, 0xe3, 0x83, 0x84]));
+    assert.ok(rate > 0, "it states its rate");
+    Buffer.from([0xec, 0x86]).copy(bytes, rate);
+    for (let i = bytes.indexOf("DURATION"); i >= 0; i = bytes.indexOf("DURATION")) bytes.write("X", i);
+    fs.writeFileSync(video, bytes);
+    const list = (file) => ffmpeg(["-copyts", "-i", file, "-map", "0:V:0", "-c", "copy", "-f", "framecrc", "pipe:1"]).stdout.split("\n").filter((line) => /^0,/.test(line)).map((line) => line.split(",").map((one) => one.trim()));
+    assert.ok(Number(list(video).at(-1)[3]) <= 1, `${name}: ${list(video).at(-1)}`);
+    const out = at(`${name}-fit`);
+    const run = cli([track, "--length", "11.915", "--video", video, "--out", out]);
+    assert.equal(run.status, 0, run.stderr);
+    const made = path.join(out, "video.mp4");
+    assert.deepEqual(packets(made), packets(video), name);
+    // None is hidden, and the last, which comes at 11.82 s, stands a while.
+    assert.deepEqual(list(made).filter((one) => one.some((field) => /^F=0x[0-9a-f]*[4-7c-f]$/i.test(field))), [], name);
+    const long = standsTo(made);
+    assert.ok(long > (SETS_LENGTH ? 11.9 : 11.8155) && long < 11.95, `${name}: ${long}`);
+    assert.deepEqual([cuesOf(out).video.stands, cuesOf(out).warnings.filter((one) => /last (?:frame|picture)/.test(one))], [undefined, []], name);
+  }
+});
+
+test("a video in an AVI that stores its frames in another order than they are shown in is refused, as an AVI says of none when it is shown, with the command of a copy, which a run takes", () => {
+  const { file: track } = fixture("house");
+  const of = (name, bf) => {
+    const file = at(`${name}.avi`);
+    if (!fs.existsSync(file)) ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-i", effects(), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "mpeg4", "-q:v", "6", "-bf", bf, "-c:a", "pcm_s16le", "-t", "12", file]);
+    return file;
+  };
+  const fit = (video, name) => cli([track, "--length", "12", "--hit", "8", "--video", video, "--video-sound", "keep", "--out", at(name)]);
+  const refused = fit(of("stored", "2"), "stored-fit");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /stored\.avi stores frames in another order than they are shown in, and an AVI says of none when it is shown, so a copy of them would play out of order: give --video a copy in an MP4\. In its folder, this makes one: ffmpeg -i stored\.avi /);
+  assert.ok(!fs.existsSync(at("stored-fit")));
+  const taken = fit(copyBy(refused.stderr.trim(), at("")), "stored-copy-fit");
+  assert.equal(taken.status, 0, taken.stderr);
+  // One without such frames is copied as ever.
+  const plain = fit(of("unstored", "0"), "unstored-fit");
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.deepEqual(packets(path.join(at("unstored-fit"), "video.mp4")), packets(of("unstored", "0")));
+});
+
+test("a video whose own sound runs on past its last picture, as a browser records a page that stands still at its end, takes the length to that sound's end too: the last picture stands to there and nothing is cut", async () => {
+  const { file: track } = fixture("house");
+  // 12 s of picture, and a sound that is over at 12.8 s, its last 0.3 s a tone of their own.
+  const spoken = wav("closing", 12.8, (x) => x.forEach((_, i) => (x[i] = i > 12.5 * RATE ? 0.3 * Math.sin((2 * Math.PI * 1500 * i) / RATE) : i > 2 * RATE && i % RATE < RATE / 2 ? 0.2 * Math.sin((2 * Math.PI * 330 * i) / RATE) : 0)));
+  const video = at("closing.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-i", spoken, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "mpeg4", "-q:v", "6", "-c:a", "aac", video]);
+  const closing = async (out) => {
+    const x = await decode(path.join(out, "video.mp4"));
+    let [re, im, n] = [0, 0, 0];
+    for (let i = Math.round(12.55 * RATE); i < Math.min(x.length / 2, 12.75 * RATE); i++, n++) {
+      re += x[2 * i] * Math.cos((2 * Math.PI * 1500 * i) / RATE);
+      im += x[2 * i] * Math.sin((2 * Math.PI * 1500 * i) / RATE);
+    }
+    return n ? (2 * Math.hypot(re, im)) / n : 0;
+  };
+  for (const [name, sound, said] of [
+    ["closing-voice", ["--video-sound", "voice"], "closing.mp4's own sound runs 0.8N s past the end and was cut there."],
+    ["closing-keep", ["--video-sound", "keep"], "closing.mp4's own sound runs 0.8N s past the end and was cut there."],
+    ["closing-same", ["--voice", video], "The voice runs 0.8N s past the end and was cut there."],
+  ]) {
+    const fit = (length) => {
+      const out = at(`${name}-${length}`);
+      const run = cli([track, "--length", length, "--video", video, ...sound, "--out", out]);
+      return { out, ...run };
+    };
+    // At the picture's own length the rest is cut, and the note gives the length that keeps it.
+    const short = fit("12");
+    assert.equal(short.status, 0, short.stderr);
+    const [note] = cuesOf(short.out).warnings.filter((one) => /past the end/.test(one));
+    const [, first, length] = /^(.*) With --length (12\.8\d*) its last picture stands until that sound is over, and nothing of it is cut\.$/.exec(note) || [];
+    assert.equal(first && first.replace(/0\.8\d s/, "0.8N s"), said, note);
+    assert.ok((await closing(short.out)) < 0.01, name);
+    const whole = fit(length);
+    assert.equal(whole.status, 0, whole.stderr);
+    const { video: laid, warnings } = cuesOf(whole.out);
+    assert.deepEqual([Math.abs(laid.length - length) < 0.001, laid.frames, laid.stands, warnings.filter((one) => /past the end/.test(one))], [true, 300, true, []], name);
+    assert.ok(warnings.includes(`closing.mp4's picture ends at 12.00 s and its own sound runs on to ${Number(length).toFixed(2)} s: its last picture stands to there in video.mp4.`), warnings.join("\n"));
+    const made = path.join(whole.out, "video.mp4");
+    assert.deepEqual(packets(made), packets(video), name);
+    assert.ok(Math.abs(standsTo(made) - (SETS_LENGTH ? length : 12)) < 0.002, `${standsTo(made)}`);
+    assert.ok((await closing(whole.out)) > 0.05, `${name}: ${await closing(whole.out)}`);
+    // Between the two both are given.
+    const between = fit("12.4");
+    assert.equal(between.status, 1);
+    assert.match(between.stderr, new RegExp(`"closing\\.mp4" is 12\\.00 s long \\(300 frames at 25 fps\\) and --length is 12\\.40 s: give --length 12, or 300f, or ${length.replace(".", "\\.")}, where its own sound ends\\s*$`));
+  }
+  // Where that sound is left out there is nothing to stand for, and a sound that goes on for
+  // more than 5 s is no recording's end.
+  const dropped = cli([track, "--length", "12.8", "--video", video, "--video-sound", "drop", "--out", at("closing-drop")]);
+  assert.match(dropped.stderr, /--length is 12\.80 s: give --length 12, or 300f\s*$/);
+  const far = at("closing-far.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-f", "lavfi", "-i", "anoisesrc=d=17.5:c=pink:a=0.05:r=48000:seed=1", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "mpeg4", "-q:v", "6", "-c:a", "aac", far]);
+  const longer = cli([track, "--length", "17.5", "--video", far, "--video-sound", "keep", "--out", at("closing-far-fit")]);
+  assert.match(longer.stderr, /--length is 17\.50 s: give --length 12, or 300f\s*$/);
 });
 
 test("the video's own sound is read on its timeline: a sound that starts a second after the picture is a second late in video.mp4 too", async () => {
@@ -1978,7 +2129,7 @@ test("a video's own sound is read on its timeline only up to two seconds past th
     assert.deepEqual(cuesOf(out).warnings.filter((w) => /past the end/.test(w)), [], name);
   }
   // A sound that runs on 10 s past its picture, and one half a second.
-  for (const [extra, runs] of [[10, /^long-10\.mp4's own sound runs more than a second past the end and was cut there\.$/], [0.5, /^long-0\.5\.mp4's own sound runs 0\.5\d s past the end and was cut there\.$/]]) {
+  for (const [extra, runs] of [[10, /^long-10\.mp4's own sound runs more than a second past the end and was cut there\.$/], [0.5, /^long-0\.5\.mp4's own sound runs 0\.5\d s past the end and was cut there\. With --length 12\.5\d* its last picture stands until that sound is over, and nothing of it is cut\.$/]]) {
     const video = at(`long-${extra}.mp4`);
     ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=12", "-f", "lavfi", "-i", `anoisesrc=d=${12 + extra}:c=pink:a=0.05:r=48000`, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "mpeg4", "-q:v", "6", "-c:a", "aac", "-b:a", "128k", video]);
     const out = at(`long-${extra}-fit`);

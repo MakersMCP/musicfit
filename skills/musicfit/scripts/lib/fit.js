@@ -11,8 +11,8 @@ const crypto = require("node:crypto");
 const { RATE, asGiven, encodeWav, measure, measureFile, ready, quoted, where } = require("./audio");
 const { tell } = require("./media");
 const { forgetGiven } = require("./given");
-const { probe, fits, pastEnd, encodeAac, mux, mark, fpsText, PAST } = require("./video");
-const { heardIn, decodeHeard, several, ownSound, tracksNotes, sidesNotes } = require("./sounds");
+const { probe, fits, within, pastEnd, encodeAac, mux, mark, fpsText, PAST } = require("./video");
+const { heardIn, decodeHeard, several, ownSound, runsOn, RUNS_ON, tracksNotes, sidesNotes } = require("./sounds");
 const { tracksWords } = require("./tracks");
 const { copiedWords } = require("./players");
 const { RATE: ANALYSIS_RATE } = require("./analyze");
@@ -224,26 +224,35 @@ function askedOf(file, track, o) {
 // --video-sound says what to do with it: musicfit cannot tell speech from
 // sound effects or from music.
 async function readVideo(track, o) {
-  const picture = await probe(o.video);
+  let picture = await probe(o.video);
   const adopted = o.fps === undefined;
   if (adopted) o.fps = Number(picture.fps.toFixed(3));
-  fits(picture, o.length, o.fps);
-  if (adopted && !picture.constant) o.warnings.push(`${picture.name} has no steady frame rate, so the frames in cues.json count at its average, ${fpsText(o.fps)} fps.`);
-  if (!adopted && Math.abs(picture.fps - o.fps) > picture.fps * 0.0005) o.warnings.push(`${quoted(picture.name)} runs at ${fpsText(picture.fps)} fps and --fps is ${fpsText(o.fps)}, so the frames in cues.json are not the video's: leave --fps out, or give --fps ${fpsText(picture.fps)}, to count them as the video does.`);
-  if (picture.stands) o.warnings.push(`${picture.name}'s last frame comes at ${picture.stands.at.toFixed(2)} s and stands to its end at ${picture.seconds.toFixed(2)} s, and only the length the file states says so.`);
-  // Only the picture and the new sound go into video.mp4.
-  const copied = copiedWords("video.mp4", { codec: picture.picture, ...picture.stored });
-  if (copied) o.warnings.push(copied);
-  if (picture.subtitles) o.warnings.push(picture.subtitles === 1 ? `${picture.name} has a subtitle stream, which is not in video.mp4.` : `${picture.name} has ${picture.subtitles} subtitle streams, which are not in video.mp4.`);
-
   // The same sound is never laid in twice: when the video itself is given
   // as the track, or as the voice, its own sound is left out and the track
   // or the voice plays in its place.
-  const sounds = await heardIn(o.video, o.soundTracks || null, picture.sounds);
-  let sound = picture.sounds.length ? o.videoSound : "none";
   let same = null;
   if (picture.sounds.length && sameFile(track, o.video)) same = "track";
   else if (picture.sounds.length && o.voice && sameFile(o.voice, o.video)) same = "voice";
+  // Where its own sound is laid in and runs on past the last picture, a --length nearer to
+  // the end of that sound than to the picture's is that of the two: the last picture stands to there.
+  const laid = picture.sounds.length > 0 && (same === "voice" || (!same && o.videoSound !== "drop"));
+  const past = o.length - picture.seconds;
+  const till = laid && past > RUNS_ON[0] / 2 && past < 2 * RUNS_ON[1] ? await runsOn(picture, await heardIn(o.video, o.soundTracks || null, picture.sounds)) : 0;
+  const longer = { ...picture, seconds: till, stands: picture.final };
+  if (till && Math.abs(till - o.length) < past && within(longer, o.length)) {
+    o.warnings.push(`${picture.name}'s picture ends at ${picture.seconds.toFixed(2)} s and its own sound runs on to ${till.toFixed(2)} s: its last picture stands to there in video.mp4.`);
+    picture = longer;
+  } else fits(picture, o.length, o.fps, till);
+  if (adopted && !picture.constant) o.warnings.push(`${picture.name} has no steady frame rate, so the frames in cues.json count at its average, ${fpsText(o.fps)} fps.`);
+  if (!adopted && Math.abs(picture.fps - o.fps) > picture.fps * 0.0005) o.warnings.push(`${quoted(picture.name)} runs at ${fpsText(picture.fps)} fps and --fps is ${fpsText(o.fps)}, so the frames in cues.json are not the video's: leave --fps out, or give --fps ${fpsText(picture.fps)}, to count them as the video does.`);
+  if (picture.stands && picture !== longer) o.warnings.push(`${picture.name}'s last frame comes at ${picture.stands.at.toFixed(2)} s and stands to its end at ${picture.seconds.toFixed(2)} s, and only the length the file states says so.`);
+  // Only the picture and the new sound go into video.mp4.
+  const copied = copiedWords("video.mp4", { codec: picture.picture, even: picture.constant, until: picture.constant && !picture.stands ? 0 : picture.seconds, ...picture.stored });
+  if (copied) o.warnings.push(copied);
+  if (picture.subtitles) o.warnings.push(picture.subtitles === 1 ? `${picture.name} has a subtitle stream, which is not in video.mp4.` : `${picture.name} has ${picture.subtitles} subtitle streams, which are not in video.mp4.`);
+
+  const sounds = await heardIn(o.video, o.soundTracks || null, picture.sounds);
+  let sound = picture.sounds.length ? o.videoSound : "none";
   if (same) {
     sound = "drop";
     o.warnings.push(same === "track" ? `${picture.name}'s own sound is the track, so it is not laid in a second time.` : `${picture.name}'s own sound is the voice given with --voice, so it is laid in once, as the voice.`);
@@ -299,12 +308,19 @@ async function readVideo(track, o) {
   // keep sets every sound that stands out over the music, voice dips the
   // music under the stretches long enough to be speech.
   const spans = sound === "voice" ? heard.filter(([a, b]) => b - a >= BLIP) : heard;
-  if (own.over > 0.05) o.warnings.push(`${picture.name}'s own sound runs ${pastEnd(own.over)} past the end and was cut there.`);
+  if (own.over > 0.05) o.warnings.push(`${picture.name}'s own sound runs ${pastEnd(own.over)} past the end and was cut there.${await wayOn(picture, sounds)}`);
   const dipped = seconds(spans);
   if (sound === "keep" && plays > 0.6 * o.length) o.warnings.push(`${picture.name}'s own sound plays for ${plays.toFixed(1)} of its ${o.length.toFixed(1)} s, along with the music. If that sound is music of its own, --video-sound drop leaves it out.`);
   if (sound === "voice" && dipped > 0.6 * o.length) o.warnings.push(`${picture.name}'s own sound plays for ${dipped.toFixed(1)} of its ${o.length.toFixed(1)} s, so the music stays dipped most of the way. If that sound is music of its own, --video-sound drop leaves it out.`);
   if (sound === "voice" && !spans.length) o.warnings.push(`No speech was found in ${picture.name}'s own sound, so the music does not dip under it, and it is not raised: it is only turned down if it is louder than ${o.lufs} LUFS.`);
   return { ...video, sound, own, spans };
+}
+
+// What a note on such a sound that was cut says more: the --length that keeps all of it, where
+// one does (see runsOn() in sounds.js), written so that a run given it takes it.
+async function wayOn(picture, sounds) {
+  const till = await runsOn(picture, sounds);
+  return till ? ` With --length ${Number(till.toFixed(3))} its last picture stands until that sound is over, and nothing of it is cut.` : "";
 }
 
 // The video a musicfit video.mp4 was made from, as the cues.json beside it
@@ -496,7 +512,7 @@ async function make(track, options, run, video, writes) {
     await encodeWav(mix, run.file("mix.wav"));
     mix = null;
     const over = voiced / RATE - options.length;
-    if (voiced > n + RATE * 0.05) options.warnings.push(`The voice runs ${timeline || several(theirs.sounds) ? pastEnd(over) : `${over.toFixed(2)} s`} past the end and was cut there.`);
+    if (voiced > n + RATE * 0.05) options.warnings.push(`The voice runs ${timeline || several(theirs.sounds) ? pastEnd(over) : `${over.toFixed(2)} s`} past the end and was cut there.` + (timeline ? await wayOn(video.picture, theirs.sounds) : ""));
     if (!spans.length) options.warnings.push("No speech was found in the voice track, so the music was not ducked.");
   }
   // The music now dips, so as a whole it reads off the target: quieter,
@@ -558,7 +574,7 @@ async function make(track, options, run, video, writes) {
     if (places) await cameOut(places, under, music);
     const { at: m4a, m: level } = await aac(under, (round) => run.scratch(`sound.m4a.${round}.m4a`), options.lufs, { limit: limited });
     under = null;
-    await mux(options.video, m4a, run.file("video.mp4"), { picture: picture.picture, comment: mark(version), start: picture.start, stands: picture.stands, over: picture.over, seconds: picture.seconds, past: picture.past });
+    await mux(options.video, m4a, run.file("video.mp4"), { picture: picture.picture, comment: mark(version), start: picture.start, stands: picture.stands, brief: picture.brief, over: picture.over, seconds: picture.seconds, past: picture.past });
     laid = { ...picture, sound: video.sound, same: video.same, duck: depth, over: places ? KEEP_OVER : null, spans: video.spans, places, loudness: level };
     // The places keep could not set KEEP_OVER dB over the music, said as
     // they came out.

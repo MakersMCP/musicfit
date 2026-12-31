@@ -4,7 +4,7 @@
 // FIT.md for people and coding agents: what was done and where to listen.
 
 const { UNSHOWN, unneeded } = require("./unseen");
-const { copiedWords, COMMAND } = require("./players");
+const { COMMAND } = require("./players");
 
 const r3 = (x) => Math.round(x * 1000) / 1000;
 
@@ -324,7 +324,7 @@ function fitMarkdown(c, { trackName, head = 0 }) {
   }
 
   lines.push("## Using it", "");
-  if (c.video) lines.push(`\`video.mp4\` is ${md(c.video.source)} with this sound under it, to watch and hand over${copiedWords("video.mp4", { codec: c.video.picture }) ? "" : " as it is"}.`, "");
+  if (c.video) lines.push(`\`video.mp4\` is ${md(c.video.source)} with this sound under it, to watch and hand over${c.warnings.some((one) => one.startsWith("video.mp4's picture is ")) ? "" : " as it is"}.`, "");
   lines.push(`\`cues.json\` has every beat and bar of \`fitted.wav\` as a frame at ${c.fps} fps (\`beats\`, \`bars\`), the frames of the hits (\`hits\`), the same in seconds under \`times\`, and the seams and the fade, for cutting the video on the music.`);
   return lines.join("\n") + "\n";
 }

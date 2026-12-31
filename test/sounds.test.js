@@ -238,7 +238,7 @@ test("a voice that begins later than the picture is heard there, and one that go
   }
   const { out } = under(later);
   const { warnings } = JSON.parse(fs.readFileSync(path.join(out, "cues.json"), "utf8"));
-  assert.ok(warnings.includes("later.mp4's own sound runs more than a second past the end and was cut there."), warnings.join("\n"));
+  assert.ok(warnings.some((one) => /^later\.mp4's own sound runs more than a second past the end and was cut there\. With --length (?:5\.9\d+|6) its last picture stands until that sound is over, and nothing of it is cut\.$/.test(one)), warnings.join("\n"));
 });
 
 test("a track in which nothing is heard is left out beside another one, which is read as if it were alone", async () => {

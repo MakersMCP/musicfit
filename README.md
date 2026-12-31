@@ -73,7 +73,7 @@ The lists are cut short here; the file has every beat and bar.
 
 ## Laying it under a video
 
-Give `--video` the video the track is for, and musicfit also writes `video.mp4`: that video's picture, copied as it is and never encoded again, with the fitted track under it at the loudness target. Where some players do not take that picture in an MP4, as QuickTime Player does not open VP9, a note names them and gives the command of a copy that plays there. The video has to be `--length` long to a frame, counted from its first frame, and without `--fps` the frames count at its own frame rate. A silent recording of a screen in WebM or Matroska, as a browser makes it, can say how long its last frame stands by the file's length alone: it counts as that long, and the frame stands to there in `video.mp4` too, but with ffmpeg 4.4, which cannot write that into it.
+Give `--video` the video the track is for, and musicfit also writes `video.mp4`: that video's picture, copied as it is and never encoded again, with the fitted track under it at the loudness target. Where some players do not take that picture in an MP4, as QuickTime Player does not open VP9 and Windows' own player shows no H.264 in 4:4:4, a note names them and, but for a picture in HDR or with transparent parts, gives the command of a copy that plays there. Of HEVC, which phones film in, nothing is said, though Chrome and Windows show it only where the computer has a decoder for it. The video has to be `--length` long to a frame, counted from its first frame, and without `--fps` the frames count at its own frame rate. A silent recording of a screen in WebM or Matroska, as a browser makes it, can say how long its last frame stands by the file's length alone: it counts as that long, and the frame stands to there in `video.mp4` too, but with ffmpeg 4.4, which cannot write that into it. One with a sound has no frame for the time in which nothing moves at its end, so its closing words can come after the last one: with `--video-sound keep` or `voice`, or as the `--voice`, a video whose own sound runs on past its picture by 5 s at most takes the length to that sound's end too, and the last frame stands to there the same way. At the picture's length the rest of the sound is cut, and the note on it gives the longer one.
 
 `--video-sound` says what becomes of the video's own sound:
 
@@ -96,6 +96,7 @@ A video is refused before any work when it:
 - is an MP4 or a MOV that starts with an ID3v2 tag: give a copy without the tag
 - has no picture, or only a still one
 - holds a picture an MP4 cannot take without encoding it again (ProRes, DNxHD, VP8): give an H.264 or HEVC copy
+- is an AVI that stores its frames in another order than they are shown in, as one with B-frames does: an AVI does not say when each is shown, so a copy would play them out of order, and the message gives the command that makes an MP4 of it
 - is not `--length` long, to a frame: the message gives the length to use, 3600 for a video at most a frame past the hour and 1 for one at most a frame under a second; a video more than a frame past the hour is asked for a cut of an hour or less, and one more than a frame under a second gets no fit
 - is a `video.mp4` musicfit made, unless `--video-sound drop` leaves out its sound and the fitted track in it
 
