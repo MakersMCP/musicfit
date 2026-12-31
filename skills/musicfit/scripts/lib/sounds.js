@@ -119,24 +119,28 @@ async function levelOf(x) {
 //
 // One that is on one side alone, or whose two sides take each other away, is brought to
 // both (tracks.js): `sides`, a Map a caller gives for a file, holds which one each such
-// track is on, by its place, once it has been read in stereo.
+// track is on, by its place, once it has been read in stereo. What is read past the end
+// of a fit, to tell that it runs on, says nothing of that, and how loud a track of
+// several is, is told of it as the file has it.
 async function decodeHeard(file, sounds, how = {}) {
   const { sides = new Map() } = how;
-  const stereo = async (stream, more) => {
+  const stereo = async (stream, more, track) => {
     const x = await decode(file, { ...how, ...more, stream });
     if (how.channels === 1) return x;
     const ear = new Sides();
-    await blocks(0, x.length / 2, (a, b) => ear.take(x, 2 * a, 2 * b));
+    const used = ((more.most ?? how.most ?? Infinity) - PAST) * (how.rate ?? RATE);
+    await blocks(0, Math.min(x.length / 2, Math.round(used)), (a, b) => ear.take(x, 2 * a, 2 * b));
     const side = sideOf(ear.levels());
     if (side) {
       sides.set(stream, side);
+      if (track && track.level === undefined) track.level = await levelOf(x);
       await blocks(0, x.length / 2, (a, b) => toBoth(x, side, 2 * a, 2 * b));
     }
     return x;
   };
   // One channel of such a track is one of its two sides, once it is on both.
-  const read = async (stream, more = {}) => {
-    if (how.channels !== 1 || !sides.has(stream)) return stereo(stream, more);
+  const read = async (stream, more = {}, track = null) => {
+    if (how.channels !== 1 || !sides.has(stream)) return stereo(stream, more, track);
     const x = await decode(file, { ...how, ...more, stream, channels: 2 });
     const one = new Float32Array(x.length / 2);
     await blocks(0, one.length, (a, b) => {
@@ -165,7 +169,7 @@ async function decodeHeard(file, sounds, how = {}) {
     if (one.level === null) continue;
     let x;
     try {
-      x = await read(one.stream, { ...on, jump: its ? (its.jumps.includes(one) ? PAUSE_MOST : LENGTH_MOST) : null });
+      x = await read(one.stream, { ...on, jump: its ? (its.jumps.includes(one) ? PAUSE_MOST : LENGTH_MOST) : null }, one);
     } catch (err) {
       if (!err.noAudio) throw err;
       Object.assign(one, { empty: !Number.isFinite(one.first.at), level: null });

@@ -19,6 +19,7 @@ const { ofFile, keepGiven, changedGiven } = require("./given");
 const { UNSHOWN, unneeded } = require("./unseen");
 const { cut } = require("./params");
 const { SHORT } = require("./errors");
+const { Clock, filling } = require("./tracks");
 
 const RATE = 48000;
 
@@ -652,6 +653,26 @@ async function floats(chunks) {
   return out;
 }
 
+// From how far off its own clock on a file's sound `stream` is put right as it is read
+// (Clock in tracks.js), or null where aresample's own tenth of a second does. Its packets
+// are listed for that, once.
+const fills = new Map();
+function fillOf(file, stream) {
+  const key = `${stream} ${where(file)}`;
+  const look = async () => {
+    const clock = new Clock();
+    try {
+      for (const chunk of (await run(["-v", "error", "-copyts", ...opening(file).input, "-map", `0:a:${stream}`, "-c", "copy", "-copyinkf:a", "-f", "framecrc", "pipe:1"])).chunks) clock.read(chunk);
+    } catch (err) {
+      if (err.unstarted || err.stopped) throw err;
+      return null;
+    }
+    return clock.fill();
+  };
+  if (!fills.has(key)) fills.set(key, look());
+  return fills.get(key);
+}
+
 // The first audio stream of a file of a kind in the table of media.js (a
 // video's too), or the one numbered `stream` from 0, as interleaved floats
 // at the given rate and channel count. With `from` it is read on the file's
@@ -675,7 +696,8 @@ async function decode(file, { rate = RATE, channels = 2, from = null, most = Inf
   const timeline = from === null ? [] : ["-copyts"];
   const upTo = from !== null && Number.isFinite(most) ? `atrim=end=${(from + most).toFixed(6)},` : "";
   const closed = jump === null ? "" : `asetpts='if(isnan(PREV_INPTS),PTS,PREV_OUTPTS+if(gt(PTS-PREV_INPTS,${jump}/TB),1024,PTS-PREV_INPTS))',`;
-  const align = from === null ? [] : ["-af", `${closed}${upTo}asetpts=PTS-round(${from.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0`];
+  const fill = from === null || jump !== null ? null : await fillOf(file, stream);
+  const align = from === null ? [] : ["-af", `${closed}${upTo}asetpts=PTS-round(${from.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0${filling({ fill })}`];
   const at = where(file);
   const { input } = opening(file);
   const layout = boxes(at);

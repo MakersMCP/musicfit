@@ -4,8 +4,9 @@
 // together, how ffmpeg reads those as one, and how a report names them. A
 // recorder can keep the computer's own sound and the microphone apart, as two
 // tracks of one file, and whoever takes the first alone loses the voice. How such a
-// track is brought to both ears where a recorder has it on one side alone. And how
-// long a video's last picture stands, where ffmpeg does not say it.
+// track is brought to both ears where a recorder has it on one side alone, and how it is
+// kept on its own clock where packets of it are missing. And how long a video's last
+// picture stands, where ffmpeg does not say it.
 //
 // This file is the same in every kit that has it.
 
@@ -232,9 +233,9 @@ class Sides {
 // one side takes the other away, or null for any other and for one in which nothing is
 // heard. The sides of real recordings lie within 10 dB of each other, and the empty one
 // 50 dB or more under the other, with the noise of an open input on it or what a codec
-// leaves there.
+// leaves there. Opus at 24 kb/s leaves more, 19 dB under it, and such a sound stays as it is.
 const APART = 20;
-const FAINT = -60;
+const FAINT = -70;
 function sideOf([left, right, sum, difference]) {
   if (!(Math.max(left, right) > FAINT)) return null;
   if (Math.abs(left - right) >= APART) return left > right ? "left" : "right";
@@ -242,17 +243,23 @@ function sideOf([left, right, sum, difference]) {
 }
 
 // What brings such a track to both: the two added, so that a word somebody says on the
-// other side is kept, or half their difference, which is the sound as it was: onBoth()
-// has ffmpeg do it, and toBoth() does it to the samples, in their place.
-const onBoth = (side) => (side === "against" ? "pan=stereo|c0=0.5*c0-0.5*c1|c1=0.5*c0-0.5*c1" : "pan=stereo|c0=c0+c1|c1=c0+c1");
+// other side is kept, or, where they take each other away, the left one alone: half their
+// difference would be as loud, but without all that is the same on both, as the music
+// under a voice. onBoth() has ffmpeg do it, in floats, as whole numbers stop at full scale,
+// and toBoth() does it to the samples, in their place.
+const onBoth = (side) => (side === "against" ? "pan=stereo|c0=c0|c1=c0" : "aformat=sample_fmts=fltp,pan=stereo|c0=c0+c1|c1=c0+c1");
+// Whatever is on both sides of the first comes twice as loud out of that, a bell of the
+// computer's beside a microphone, and it can go over full scale. Where nothing behind it
+// sets the peaks, this holds them a dB under it, and leaves the rest as it is.
+const HELD = "alimiter=level=0:limit=0.891:attack=1:release=50";
 function toBoth(samples, side, from = 0, to = samples.length) {
-  const [a, b] = side === "against" ? [0.5, -0.5] : [1, 1];
-  for (let i = from; i < to; i += 2) samples[i] = samples[i + 1] = a * samples[i] + b * samples[i + 1];
+  const b = side === "against" ? 0 : 1;
+  for (let i = from; i < to; i += 2) samples[i] = samples[i + 1] = samples[i] + b * samples[i + 1];
 }
 // What is said of it, `of` the sound in words and `now` what a run made of it.
 const sideWords = (side, of, now) =>
   side === "against"
-    ? `The two sides of ${of} take each other away, as a cable wired the other way round gives them: on a phone's one speaker nothing of it is heard. ${now}`
+    ? `The two sides of ${of} take each other away, as a cable wired the other way round gives them: on a phone's one speaker little or nothing of it is heard. ${now}`
     : `${of[0].toUpperCase()}${of.slice(1)} is on the ${side} side alone, as a microphone on one input of an audio interface is recorded. ${now}`;
 
 // A track on the two sides it is heard on, in floats: one channel goes to both by
@@ -265,6 +272,97 @@ const onTwoSides = ({ channels, side = null }) => `${side ? `${onBoth(side)},` :
 // shorter than that, and leaves out what is left behind the last whole tenth. So silence
 // comes behind each: up to half a second, and a tenth more.
 const TO_METER = "apad=whole_dur=0.5,apad=pad_dur=0.1";
+
+// The clock of a sound: when each of its packets is heard, by its own times.
+//
+// ffmpeg's aresample lays a sound on that clock, but it lets it run up to a tenth of a
+// second off before it puts silence in or takes samples out. So a sound that lost a few
+// packets as it was recorded came that much early behind there, and one of clips joined
+// as they are, whose sound runs a little longer than their picture, later with each of
+// them, until a tenth of a second of it was cut out at once. Where the packets come
+// evenly between those places it is told to do so from 5 ms on, and else from the least
+// of FILLS at which it does so there alone: the times of some recordings waver by more
+// than that, or drift, and each correction of a sound that is whole is a click.
+const FILLS = [0.005, 0.01, 0.02, 0.04];
+// From where on aresample does it by itself.
+const FILLED = 0.1;
+// The codecs whose packets all hold as many samples, and how many those can be.
+const EVEN = /^(?:aac|mp2|mp3|ac3|eac3|opus|alac|amr_nb|amr_wb)$/;
+const SAMPLES = [160, 240, 320, 384, 480, 512, 576, 640, 960, 1024, 1152, 1536, 1920, 2048, 2880, 4096, 4608];
+// A correction the other way within so many packets is one of times that waver.
+const WAVERS = 10;
+// The most packets it is told by: two days of sound.
+const PACKETS_MOST = 8_000_000;
+class Clock {
+  // The sound's `codec` and `rate`, which framecrc says in the head of what read() is given.
+  constructor({ codec = "", rate = 0 } = {}) {
+    Object.assign(this, { codec, rate, unit: 0, rest: "", at: [], lasts: new Map() });
+  }
+  // A packet: its second, and how long it lasts by what the file states.
+  take(at, lasts) {
+    if (!Number.isFinite(at) || this.at.length >= PACKETS_MOST) return;
+    this.at.push(at);
+    this.lasts.set(lasts, (this.lasts.get(lasts) || 0) + 1);
+  }
+  // What ffmpeg's framecrc writes of the one stream it is given, a chunk at a time.
+  read(chunk) {
+    const lines = (this.rest + chunk.toString("latin1")).split("\n");
+    this.rest = lines.pop();
+    for (const line of lines) this.line(line);
+  }
+  line(text) {
+    const [, name, value] = /^#(tb|sample_rate|codec_id) 0: ([\w/]+)/.exec(text) || [];
+    if (name === "codec_id") this.codec = value;
+    else if (name === "sample_rate") this.rate = Number(value);
+    else if (name) this.unit = value.split("/").reduce((a, b) => a / b);
+    else if (/^0,/.test(text)) {
+      const [, , pts, lasts] = text.split(",").map(Number);
+      if (Math.abs(pts) < 1e15) this.take(pts * this.unit, lasts * this.unit);
+    }
+  }
+  // How long the sound of each packet is, to the sample, or null where they do not all hold
+  // as much. A file can count its times in thousandths, and an MP4 states a packet before a
+  // hole as long as till the next.
+  long() {
+    if (this.rest) this.line(this.rest);
+    this.rest = "";
+    const { at, rate } = this;
+    if (at.length < 3 || !(rate > 0) || !EVEN.test(this.codec)) return null;
+    const [usual] = [...this.lasts].sort(([, a], [, b]) => b - a)[0];
+    const off = (n) => Math.abs(n / rate - usual);
+    const n = SAMPLES.reduce((best, one) => (off(one) < off(best) ? one : best));
+    return off(n) < 0.0006 ? n / rate : null;
+  }
+  // From how many seconds off its clock on the sound is to be put right, or null where
+  // aresample's own tenth does as well, or the packets do not tell.
+  fill() {
+    const long = this.long();
+    if (long === null) return null;
+    const { at } = this;
+    for (const most of FILLS) {
+      let due = at[0];
+      let last = null;
+      let least = Infinity;
+      const good = at.every((now, i) => {
+        const by = now - due;
+        const right = Math.abs(by) <= most;
+        if (!right) {
+          const sudden = now - at[i - 1] - long;
+          if (Math.abs(sudden) < Math.abs(by) / 2 || (last && i - last.i <= WAVERS && last.by > 0 !== by > 0)) return false;
+          last = { i, by };
+          least = Math.min(least, Math.abs(by));
+          due = now;
+        }
+        due += long;
+        return true;
+      });
+      if (good) return least <= FILLED ? most : null;
+    }
+    return null;
+  }
+}
+// That for the options of an aresample that lays a sound on its clock.
+const filling = ({ fill = null }) => (fill ? `:min_hard_comp=${fill}` : "");
 
 // The graph that reads the tracks as one, each from `[<input>:<index>]` of the
 // file, to the label `out`: from the second `start` of the file's own clock on,
@@ -286,10 +384,10 @@ const TO_METER = "apad=whole_dur=0.5,apad=pad_dur=0.1";
 // at most. By amix, ffmpeg 4.4 and 6.1 lose the rest of the first track where
 // another one of the same file ends before it, whether they are padded or not.
 function asOne(tracks, { start = 0, seconds, rate = 48000, out = "one", inputs = [] }) {
-  const clock = `atrim=end=${(start + seconds).toFixed(6)},asetpts=PTS-round(${start.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0`;
+  const clock = (track) => `atrim=end=${(start + seconds).toFixed(6)},asetpts=PTS-round(${start.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0${filling(track)}`;
   const end = `apad=whole_dur=${seconds.toFixed(6)},atrim=end_sample=${Math.round(seconds * rate)}`;
   const last = tracks.length - 1;
-  const each = tracks.map((track, n) => `[${inputs[n] || 0}:${track.index}]${clock},${onTwoSides(track)},${end}[${out}${last ? n : ""}]`);
+  const each = tracks.map((track, n) => `[${inputs[n] || 0}:${track.index}]${clock(track)},${onTwoSides(track)},${end}[${out}${last ? n : ""}]`);
   const sums = tracks.slice(1).map((_, n) => `[${n ? `${out}s${n}` : `${out}0`}][${out}${n + 1}]amerge=inputs=2,pan=stereo|c0=c0+c2|c1=c1+c3[${n + 1 < last ? `${out}s${n + 1}` : out}]`);
   return [...each, ...sums].join(";");
 }
@@ -348,4 +446,4 @@ function tracksWords(tracks, loud = null) {
   return inWords(tracks.map(({ track, channels }, n) => `${track} (${[...(channels > 0 ? [wide(channels)] : []), ...(loud ? [level(loud[n])] : [])].join(", ")})`.replace(" ()", "")));
 }
 
-module.exports = { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, SIDES, sidesSaid, Sides, sideOf, onBoth, toBoth, sideWords, onTwoSides, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };
+module.exports = { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, SIDES, sidesSaid, Sides, sideOf, onBoth, HELD, toBoth, sideWords, onTwoSides, Clock, filling, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };

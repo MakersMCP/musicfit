@@ -136,7 +136,7 @@ test("a sound on one side alone is on both in what a run makes of it, and one wh
   };
   const picture = ["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=4"];
   const single = (whose, side, file) => `${whose} sound is on the ${side} side alone, as a microphone on one input of an audio interface is recorded. ${file} has it on both.`;
-  const against = (whose, file) => `The two sides of ${whose} sound take each other away, as a cable wired the other way round gives them: on a phone's one speaker nothing of it is heard. ${file} has it on both.`;
+  const against = (whose, file) => `The two sides of ${whose} sound take each other away, as a cable wired the other way round gives them: on a phone's one speaker little or nothing of it is heard. ${file} has it on both.`;
   const same = (file) => assert.ok(Math.abs(db(level(file, VOICE, 0.3, 3.2, 0) / level(file, VOICE, 0.3, 3.2, 1))) < 0.1, file);
   // An open input hisses, 73 dB under full scale.
   const left = under(made("left.mp4", tone, "0.0003*(2*random(0)-1)", picture));
@@ -150,6 +150,11 @@ test("a sound on one side alone is on both in what a run makes of it, and one wh
   const plain = run(song(), ["--length", "4", "--voice", made("plain.wav", tone, tone)]);
   assert.deepEqual(plain.sides, []);
   assert.ok(Math.abs(db(level(right.mix, VOICE) / level(plain.mix, VOICE))) < 0.2);
+  // So is one that another voice follows on the other side, once the fit has ended.
+  ffmpeg(["-f", "lavfi", "-i", `aevalsrc=${tone}*lt(t\\,4)|${tone}*gte(t\\,4):s=48000:d=8`, at("follows.wav")]);
+  const first = run(song(), ["--length", "4", "--voice", at("follows.wav")]);
+  assert.deepEqual(first.sides, [single("The voice file's", "left", "mix.wav")]);
+  same(first.mix);
   // A track's beat is heard in one channel of it, where such a one has nothing.
   const x = new Float32Array(new Uint8Array(spawnSync(FFMPEG, ["-nostdin", "-v", "error", "-i", song(), "-f", "f32le", "-"], { maxBuffer: 1 << 28 }).stdout).buffer).filter((_, i) => i % 2);
   writeWav(at("against.wav"), { rate: 48000, L: x, R: x.map((v) => -v) });
@@ -172,8 +177,34 @@ test("of two sound tracks the one on one side alone is on both, beside the other
   const { video, sides, notes } = under(file, ["--sound-tracks", "1,2"]);
   both(video);
   assert.deepEqual(sides, ["Sound track 2 of the video is on the right side alone, as a microphone on one input of an audio interface is recorded. video.mp4 has it on both."]);
-  // A tone of 0.25 on both sides: -12 LUFS a side, 3 more for the two.
-  assert.ok(Math.abs(Number(/and 2 \(stereo, (\S+) LUFS/.exec(notes[0])[1]) + 12) < 1.2, notes[0]);
+  // As loud as the video has it, a tone of 0.25 on one side: 3 LUFS less than on both.
+  assert.ok(Math.abs(Number(/and 2 \(stereo, (\S+) LUFS/.exec(notes[0])[1]) + 15) < 1.2, notes[0]);
+});
+
+test("a video's sound that lacks a few packets, or has a few too many, stays beside the picture", () => {
+  // A tone for a second, then a voice half a second into the next part, which begins some
+  // hundredths of a second after the tone's end, or before it.
+  const part = (name, sound) => {
+    ffmpeg(["-f", "lavfi", "-i", `aevalsrc=${sound}`, "-c:a", "aac", "-b:a", "128k", at(name)]);
+    return `file '${at(name)}'`;
+  };
+  const [a, b] = [part("hole-a.m4a", "0.2*sin(2*PI*300*t):s=48000:d=1"), part("hole-b.m4a", "0.25*sin(2*PI*1000*t)*gte(t\\,0.5):s=48000:d=2.5")];
+  for (const begins of [1.08, 0.96]) {
+    const list = at(`hole-${begins}.txt`);
+    fs.writeFileSync(list, [a, `duration ${begins}`, b].join("\n"));
+    ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=4", "-f", "concat", "-safe", "0", "-i", list, "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-c:a", "copy", at(`hole-${begins}.mp4`)]);
+    // Where the voice is by the times of its packets, and where ffmpeg has it that lets a
+    // tenth of a second go.
+    const [held, loose] = [":min_hard_comp=0.001", ""].map((most) => {
+      const r = spawnSync(FFMPEG, ["-nostdin", "-v", "error", "-i", at(`hole-${begins}.mp4`), "-map", "0:a", "-af", `aresample=48000:async=1:first_pts=0${most}`, "-ac", "1", "-f", "f32le", "-"], { maxBuffer: 1 << 28 });
+      return new Float32Array(new Uint8Array(r.stdout).buffer).findIndex((v, i) => i > 48000 * 1.2 && Math.abs(v) > 0.1) / 48000;
+    });
+    assert.ok(Math.abs(held - loose) > 0.03, `${held}, ${loose}`);
+    const { video } = under(at(`hole-${begins}.mp4`));
+    // It over the hundredth of a second before and behind where it has to begin.
+    const [before, behind] = [[-0.012, -0.002], [0.002, 0.012]].map((by) => level(video, VOICE, ...by.map((s) => held + s)));
+    assert.ok(behind > 10 * before && behind > 0.02, `${held}: ${before} before it begins, ${behind} behind`);
+  }
 });
 
 test("a track that is off, or that stands for another one, is left out, and --sound-tracks takes any of them", () => {
