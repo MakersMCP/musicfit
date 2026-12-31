@@ -12,7 +12,7 @@ const { RATE, asGiven, encodeWav, measure, measureFile, ready, quoted, where } =
 const { tell } = require("./media");
 const { forgetGiven } = require("./given");
 const { probe, fits, pastEnd, encodeAac, mux, mark, fpsText, PAST } = require("./video");
-const { heardIn, decodeHeard, several, ownSound, tracksNotes } = require("./sounds");
+const { heardIn, decodeHeard, several, ownSound, tracksNotes, sidesNotes } = require("./sounds");
 const { tracksWords } = require("./tracks");
 const { RATE: ANALYSIS_RATE } = require("./analyze");
 const { analyzeInThread } = require("./thread");
@@ -259,8 +259,10 @@ async function readVideo(track, o) {
   o.log && o.log(`Reading ${picture.name}'s own sound`);
   // As long as the picture, so the sound under it is made in its place.
   const samples = Math.round(picture.seconds * RATE);
-  const own = await ownSound(o.video, samples, picture.start, sounds);
-  o.warnings.push(...tracksNotes(sounds, { who: "the video", made: "video.mp4 has" }));
+  const sides = new Map();
+  const own = await ownSound(o.video, samples, picture.start, sounds, sides);
+  const said = { who: "the video", made: "video.mp4 has" };
+  o.warnings.push(...tracksNotes(sounds, said), ...sidesNotes(sides, sounds, said));
   // Every sound in it that stands out, the shortest click included.
   const heard = own ? await speech(own, { shortest: 0 }) : [];
   // A sound that never goes quiet, like a music bed, plays all the way
@@ -413,11 +415,16 @@ async function make(track, options, run, video, writes) {
   const theirs = options.voice && !options.analyze ? await heard(options.voice, video && video.same === "voice") : null;
   log(`Reading ${trackName}`);
   // The interleaved copy is let go as soon as it is split. Of several sound tracks
-  // the first call measures which play, and the second goes by it.
-  const stereo = decodeHeard(track, ours.sounds, { rate: RATE, channels: 2 }).then(split);
+  // the first call measures which play, and the second goes by it. So it does where the
+  // first finds one on one side alone, which is rare: one channel of it is read again.
+  const sides = new Map();
+  const stereo = decodeHeard(track, ours.sounds, { rate: RATE, channels: 2, sides }).then(split);
   if (ours.sounds) await stereo;
-  const [source, mono] = await Promise.all([stereo, decodeHeard(track, ours.sounds, { rate: ANALYSIS_RATE, channels: 1 })]);
-  options.warnings.push(...tracksNotes(ours.sounds, video && video.same === "track" ? { who: "the video", made: "video.mp4 has" } : { who: "the track file", made: options.analyze ? "musicfit read" : "fitted.wav has", open: ours.open }));
+  const one = () => decodeHeard(track, ours.sounds, { rate: ANALYSIS_RATE, channels: 1, sides });
+  let [source, mono] = await Promise.all([stereo, one()]);
+  if (sides.size && !ours.sounds) mono = await one();
+  const said = video && video.same === "track" ? { who: "the video", made: "video.mp4 has" } : { who: "the track file", made: options.analyze ? "musicfit read" : "fitted.wav has", open: ours.open };
+  options.warnings.push(...tracksNotes(ours.sounds, said), ...sidesNotes(sides, ours.sounds, said));
   const a = await analyzeInThread(mono, { bpm: options.bpm, meter: options.meter, drop: options.drop });
   // A drop found on a bar line moves onto the start of its hit.
   if (a.drop && !a.drop.given && a.mode !== "energy") {
@@ -454,13 +461,15 @@ async function make(track, options, run, video, writes) {
   const timeline = Boolean(video && video.same === "voice");
   if (options.voice) {
     log(`Ducking under ${path.basename(options.voice)}`);
-    let v = await split(await decodeHeard(options.voice, theirs.sounds, { rate: RATE, channels: 2, from: timeline ? video.picture.start : null, most: options.length + PAST }));
+    const its = new Map();
+    let v = await split(await decodeHeard(options.voice, theirs.sounds, { rate: RATE, channels: 2, from: timeline ? video.picture.start : null, most: options.length + PAST, sides: its }));
     spoken = { L: new Float32Array(n), R: new Float32Array(n) };
     spoken.L.set(v.L.subarray(0, n));
     spoken.R.set(v.R.subarray(0, n));
     voiced = v.L.length;
     v = null;
-    options.warnings.push(...tracksNotes(theirs.sounds, timeline ? { who: "the video", made: "video.mp4 has" } : { who: "the voice file", made: "mix.wav has", open: theirs.open }));
+    const told = timeline ? { who: "the video", made: "video.mp4 has" } : { who: "the voice file", made: "mix.wav has", open: theirs.open };
+    options.warnings.push(...tracksNotes(theirs.sounds, told), ...sidesNotes(its, theirs.sounds, told));
     spans = await speech(spoken);
   }
   // The music dips --duck dB under the voice, and under the video's own

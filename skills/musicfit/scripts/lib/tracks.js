@@ -3,7 +3,9 @@
 // The sound tracks of a video that has several: which of them a player gives
 // together, how ffmpeg reads those as one, and how a report names them. A
 // recorder can keep the computer's own sound and the microphone apart, as two
-// tracks of one file, and whoever takes the first alone loses the voice.
+// tracks of one file, and whoever takes the first alone loses the voice. How such a
+// track is brought to both ears where a recorder has it on one side alone. And how
+// long a video's last picture stands, where ffmpeg does not say it.
 //
 // This file is the same in every kit that has it.
 
@@ -16,15 +18,15 @@ const BOXES_MOST = 20_000;
 // clock wavers writes one for nearly every fiftieth of a second.
 const ROWS_MOST = 2_000_000;
 
-// What the index of an MP4 or a MOV, open as `fd`, says of each of its sound
-// tracks, in its order: whether the track is on (the first flag of its tkhd),
-// the group of those that stand for one another, of which a player plays one
-// (its alternate_group, 0 for none), how many seconds it `lasts`, and its longest
-// `pause`, for how many of them one piece of its sound stands before the next at
-// most (its stts), both null where the index does not hold all the times, as that of
-// a file written in fragments. ffprobe tells the first alone. Null for a file whose
-// index says no such thing.
-function statedSound(fd) {
+// The index of an MP4 or a MOV, open as `fd`: its `tracks` in their order, each with
+// its `kind`, "soun" or "vide", its box and its `media`'s; how many parts of a second
+// the movie's `clock` counts, in which its edits are; whether the file goes on in
+// `parts`, as one written in fragments does, with a part of the times in each; and what
+// reads it: read(at, length), the bytes there or null, inside(name, box), the first box
+// of that name in another, and timesOf(media), where the rows of a track's times stand
+// (its stts), each how many pieces and how long one of them stands: { from, end, rows,
+// scale }. Null for a file that has no index.
+function indexOf(fd) {
   const size = fs.fstatSync(fd).size;
   const read = (at, length) => {
     const bytes = Buffer.alloc(length);
@@ -53,18 +55,51 @@ function statedSound(fd) {
     for (const box of boxes(from, to)) if (box[0] === name) return box;
     return null;
   };
-  const unsaid = { pause: null, lasts: null };
+  // How many parts of a second a header counts, `mdhd` or `mvhd`, whose times are the
+  // long ones in its version 1.
+  const scaleOf = (header) => {
+    const version = header && read(header[1], 1);
+    const scale = version && read(header[1] + (version[0] === 1 ? 20 : 12), 4);
+    return scale ? scale.readUInt32BE(0) : 0;
+  };
   const timesOf = (media) => {
-    const clock = inside("mdhd", media);
-    const version = clock && read(clock[1], 1);
-    const scale = version && read(clock[1] + (version[0] === 1 ? 20 : 12), 4);
+    const scale = scaleOf(inside("mdhd", media));
     const times = ["minf", "stbl", "stts"].reduce((box, name) => box && inside(name, box), media);
     const rows = times && read(times[1] + 4, 4);
-    if (!rows || !scale || !scale.readUInt32BE(0)) return unsaid;
-    // Each row is how many pieces and how long one stands.
-    const end = Math.min(times[2], times[1] + 8 + 8 * Math.min(rows.readUInt32BE(0), ROWS_MOST));
+    return rows && scale ? { from: times[1] + 8, end: times[2], rows: rows.readUInt32BE(0), scale } : null;
+  };
+  const moov = inside("moov", ["", 0, size]);
+  if (!moov) return null;
+  const tracks = [];
+  for (const box of boxes(moov[1], moov[2])) {
+    if (box[0] !== "trak") continue;
+    const media = inside("mdia", box);
+    const handler = media && inside("hdlr", media);
+    const kind = handler && read(handler[1] + 8, 4);
+    if (kind) tracks.push({ kind: kind.toString("latin1"), box, media });
+  }
+  return { tracks, clock: scaleOf(inside("mvhd", moov)), parts: inside("mvex", moov) !== null, read, inside, timesOf };
+}
+
+// What the index of an MP4 or a MOV, open as `fd`, says of each of its sound
+// tracks, in its order: whether the track is on (the first flag of its tkhd),
+// the group of those that stand for one another, of which a player plays one
+// (its alternate_group, 0 for none), how many seconds it `lasts`, and its longest
+// `pause`, for how many of them one piece of its sound stands before the next at
+// most (its stts), both null where the index does not hold all the times, as that of
+// a file written in fragments. ffprobe tells the first alone. Null for a file whose
+// index says no such thing.
+function statedSound(fd) {
+  const index = indexOf(fd);
+  if (!index) return null;
+  const { read, inside, timesOf } = index;
+  const unsaid = { pause: null, lasts: null };
+  const said = (media) => {
+    const times = timesOf(media);
+    if (!times) return unsaid;
+    const end = Math.min(times.end, times.from + 8 * Math.min(times.rows, ROWS_MOST));
     let [most, all] = [0, 0];
-    for (let at = times[1] + 8; at + 8 <= end; ) {
+    for (let at = times.from; at + 8 <= end; ) {
       const bytes = read(at, Math.min(65_536, end - at));
       if (!bytes) break;
       for (let row = 0; row + 8 <= bytes.length; row += 8) {
@@ -74,27 +109,62 @@ function statedSound(fd) {
       }
       at += bytes.length;
     }
-    return all ? { pause: most / scale.readUInt32BE(0), lasts: all / scale.readUInt32BE(0) } : unsaid;
+    return all ? { pause: most / times.scale, lasts: all / times.scale } : unsaid;
   };
-  const moov = inside("moov", ["", 0, size]);
-  if (!moov) return null;
-  // That more of the file is in fragments, a part of the times of each.
-  const parts = inside("mvex", moov);
   const tracks = [];
-  for (const trak of boxes(moov[1], moov[2])) {
-    if (trak[0] !== "trak") continue;
-    const media = inside("mdia", trak);
-    const handler = media && inside("hdlr", media);
-    const kind = handler && read(handler[1] + 8, 4);
-    if (!kind || kind.toString("latin1") !== "soun") continue;
-    const header = inside("tkhd", trak);
+  for (const { kind, box, media } of index.tracks) {
+    if (kind !== "soun") continue;
+    const header = inside("tkhd", box);
     const head = header && read(header[1], 4);
     // The times before it take 20 bytes, or 32 where they are the long ones.
     const group = head && read(header[1] + 4 + (head[0] === 1 ? 32 : 20) + 8 + 2, 2);
     if (!group) return null;
-    tracks.push({ on: (head[3] & 1) === 1, group: group.readInt16BE(0), ...(parts ? unsaid : timesOf(media)) });
+    tracks.push({ on: (head[3] & 1) === 1, group: group.readInt16BE(0), ...(index.parts ? unsaid : said(media)) });
   }
   return tracks.length ? tracks : null;
+}
+
+// What the index of an MP4 or a MOV, open as `fd`, says of the end of its picture track,
+// the `nth` of those it has: { lasts, until }, in seconds, each null where it is not said.
+// `lasts` is how long the last picture stands that the file stores, by the last row of its
+// times, and `until` where the list of its edits ends, on the file's clock. Null for a file
+// with no such track, and for one written in fragments, whose packets say it all.
+function statedEnd(fd, nth = 0) {
+  const index = indexOf(fd);
+  const track = index && !index.parts && index.tracks.filter(({ kind }) => kind === "vide")[nth];
+  if (!track) return null;
+  const { read, inside, timesOf } = index;
+  const times = timesOf(track.media);
+  const at = times ? times.from + 8 * (times.rows - 1) : 0;
+  const row = times && times.rows && at + 8 <= times.end && read(at, 8);
+  const lasts = row && row.readUInt32BE(0) && row.readUInt32BE(4) ? row.readUInt32BE(4) / times.scale : null;
+  // Each edit takes 12 bytes, or 20 with long times, and one of no length goes to the end.
+  const list = ["edts", "elst"].reduce((box, name) => box && inside(name, box), track.box);
+  const head = list && read(list[1], 8);
+  const [many, each] = head ? [head.readUInt32BE(4), head[0] === 1 ? 20 : 12] : [0, 0];
+  const rows = many && index.clock && many <= BOXES_MOST && list[1] + 8 + many * each <= list[2] && read(list[1] + 8, many * each);
+  const edits = rows ? Array.from({ length: many }, (_, n) => (each === 20 ? Number(rows.readBigUInt64BE(n * each)) : rows.readUInt32BE(n * each))) : [];
+  const until = edits.length && edits.every((lasting) => lasting > 0) ? edits.reduce((sum, lasting) => sum + lasting, 0) / index.clock : null;
+  return { lasts, until };
+}
+
+// How long the picture shown last stands in such a file, in seconds, null where nothing says
+// it: it comes `at` a second of the file's clock, `own` stands beside its packet, `tail`
+// beside the last packet of the file, whose picture may be shown `before` it, and `said` is
+// what statedEnd() read. A packet says how long it is until the next one is decoded. That is
+// how long its picture is shown only where they are stored in the order they are shown in: of a
+// recording that ffmpeg left the repeated frames out of, the last picture can be followed by
+// one shown before it, and seconds stand beside it that are no time of its own. It stands no
+// longer than the last one stored, whose length ffmpeg gives until its version 9.1, which says
+// how long it is until the next one is shown. And it is gone where the edits end, whose list
+// whoever wrote the file made by the pictures' own times, in parts of a second of its own.
+const NEAR = 0.002;
+function lastStands({ at, own, tail, before }, said) {
+  const { lasts, until } = said || {};
+  const known = [own, (before && lasts) || tail].filter((seconds) => seconds > 0);
+  const stands = known.length ? Math.min(...known) : Infinity;
+  if (until > at + NEAR && until < at + stands - NEAR) return until - at;
+  return known.length ? stands : null;
 }
 
 // Whether this ffmpeg reads a track: it names the form it is in, and was not seen to
@@ -125,9 +195,70 @@ function heardOf(tracks, stated = null) {
   return on.filter(({ group }) => group === 0 || (!groups.has(group) && groups.add(group))).map(({ at }) => at);
 }
 
+// A microphone on one input of an audio interface is recorded on one side alone, and a
+// balanced cable in a stereo input gives a sound twice, once upside down. The first is
+// heard on one ear, and the second is gone wherever the two sides are added up, as on a
+// phone's one speaker. What tells them are four levels in dB, those of the left side of a
+// track of two channels, of its right one, of half their sum and of half their difference,
+// over all of it that is used: SIDES has ffmpeg's astats write them as it reads the track,
+// at -loglevel info, and sidesSaid() reads them out of its words. Sides counts them from
+// the samples, the two sides in turn, as many at a time as are there.
+const SIDES = "pan=4c|c0=c0|c1=c1|c2=0.5*c0+0.5*c1|c3=0.5*c0-0.5*c1,astats=measure_perchannel=RMS_level:measure_overall=none";
+const sidesSaid = (said) => [...said.matchAll(/RMS level dB: (\S+)/g)].slice(-4).map(([, level]) => (/\d/.test(level) ? Number(level) : -Infinity));
+class Sides {
+  constructor() {
+    this.sums = [0, 0, 0];
+    this.pairs = 0;
+  }
+  // The samples from the place `from` up to `to`, whole pairs of them.
+  take(samples, from = 0, to = samples.length) {
+    let [left, right, both] = this.sums;
+    for (let i = from; i < to; i += 2) {
+      left += samples[i] ** 2;
+      right += samples[i + 1] ** 2;
+      both += samples[i] * samples[i + 1];
+    }
+    this.sums = [left, right, both];
+    this.pairs += (to - from) / 2;
+    return this;
+  }
+  levels() {
+    const [left, right, both] = this.sums;
+    return [left, right, (left + right + 2 * both) / 4, (left + right - 2 * both) / 4].map((sum) => 10 * Math.log10(Math.max(0, sum) / Math.max(1, this.pairs)));
+  }
+}
+
+// Which of the two such a track is: "left" or "right", the side it is on, "against" where
+// one side takes the other away, or null for any other and for one in which nothing is
+// heard. The sides of real recordings lie within 10 dB of each other, and the empty one
+// 50 dB or more under the other, with the noise of an open input on it or what a codec
+// leaves there.
+const APART = 20;
+const FAINT = -60;
+function sideOf([left, right, sum, difference]) {
+  if (!(Math.max(left, right) > FAINT)) return null;
+  if (Math.abs(left - right) >= APART) return left > right ? "left" : "right";
+  return difference - sum >= APART ? "against" : null;
+}
+
+// What brings such a track to both: the two added, so that a word somebody says on the
+// other side is kept, or half their difference, which is the sound as it was: onBoth()
+// has ffmpeg do it, and toBoth() does it to the samples, in their place.
+const onBoth = (side) => (side === "against" ? "pan=stereo|c0=0.5*c0-0.5*c1|c1=0.5*c0-0.5*c1" : "pan=stereo|c0=c0+c1|c1=c0+c1");
+function toBoth(samples, side, from = 0, to = samples.length) {
+  const [a, b] = side === "against" ? [0.5, -0.5] : [1, 1];
+  for (let i = from; i < to; i += 2) samples[i] = samples[i + 1] = a * samples[i] + b * samples[i + 1];
+}
+// What is said of it, `of` the sound in words and `now` what a run made of it.
+const sideWords = (side, of, now) =>
+  side === "against"
+    ? `The two sides of ${of} take each other away, as a cable wired the other way round gives them: on a phone's one speaker nothing of it is heard. ${now}`
+    : `${of[0].toUpperCase()}${of.slice(1)} is on the ${side} side alone, as a microphone on one input of an audio interface is recorded. ${now}`;
+
 // A track on the two sides it is heard on, in floats: one channel goes to both by
-// pan, as a plain change of the layout takes 3 dB from it.
-const onTwoSides = ({ channels }) => `${channels === 1 ? "pan=stereo|c0=c0|c1=c0," : ""}aformat=sample_fmts=fltp:channel_layouts=stereo`;
+// pan, as a plain change of the layout takes 3 dB from it, and so does one of two
+// channels that is on one `side` alone (sideOf()).
+const onTwoSides = ({ channels, side = null }) => `${side ? `${onBoth(side)},` : channels === 1 ? "pan=stereo|c0=c0|c1=c0," : ""}aformat=sample_fmts=fltp:channel_layouts=stereo`;
 
 // What stands before a meter of one track, so that a click alone is not taken for
 // silence. ffmpeg's reads four tenths of a second at a time, says nothing of a sound
@@ -157,8 +288,8 @@ const TO_METER = "apad=whole_dur=0.5,apad=pad_dur=0.1";
 function asOne(tracks, { start = 0, seconds, rate = 48000, out = "one", inputs = [] }) {
   const clock = `atrim=end=${(start + seconds).toFixed(6)},asetpts=PTS-round(${start.toFixed(6)}/TB),aresample=${rate}:async=1:first_pts=0`;
   const end = `apad=whole_dur=${seconds.toFixed(6)},atrim=end_sample=${Math.round(seconds * rate)}`;
-  const each = tracks.map((track, n) => `[${inputs[n] || 0}:${track.index}]${clock},${onTwoSides(track)},${end}[${out}${n}]`);
   const last = tracks.length - 1;
+  const each = tracks.map((track, n) => `[${inputs[n] || 0}:${track.index}]${clock},${onTwoSides(track)},${end}[${out}${last ? n : ""}]`);
   const sums = tracks.slice(1).map((_, n) => `[${n ? `${out}s${n}` : `${out}0`}][${out}${n + 1}]amerge=inputs=2,pan=stereo|c0=c0+c2|c1=c1+c3[${n + 1 < last ? `${out}s${n + 1}` : out}]`);
   return [...each, ...sums].join(";");
 }
@@ -217,4 +348,4 @@ function tracksWords(tracks, loud = null) {
   return inWords(tracks.map(({ track, channels }, n) => `${track} (${[...(channels > 0 ? [wide(channels)] : []), ...(loud ? [level(loud[n])] : [])].join(", ")})`.replace(" ()", "")));
 }
 
-module.exports = { statedSound, heardOf, tracksAsked, tracksWords, inWords, onTwoSides, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };
+module.exports = { statedSound, statedEnd, lastStands, heardOf, tracksAsked, tracksWords, inWords, SIDES, sidesSaid, Sides, sideOf, onBoth, toBoth, sideWords, onTwoSides, TO_METER, asOne, soundEnd, PAUSE_MOST, lateWords, readable, unsure, noDecoder, MOST };

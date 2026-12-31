@@ -9,7 +9,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { RATE, run, decode, measure, where, opening } = require("./audio");
 const { blocks } = require("./breathe");
-const { statedSound, heardOf, readable, noDecoder, soundEnd, PAUSE_MOST, TO_METER, tracksWords, inWords } = require("./tracks");
+const { statedSound, heardOf, readable, noDecoder, soundEnd, PAUSE_MOST, TO_METER, Sides, sideOf, toBoth, sideWords, tracksWords, inWords } = require("./tracks");
 const { ownLines } = require("./unread");
 const { beside, channelsIn, lengthIn, PAST, LENGTH_MOST } = require("./video");
 
@@ -116,11 +116,39 @@ async function levelOf(x) {
 //
 // ffmpeg gives one channel to both sides 3 dB down, which is put back here, as a
 // player has it on both as it is. Alone it stays as ffmpeg gives it, as before.
+//
+// One that is on one side alone, or whose two sides take each other away, is brought to
+// both (tracks.js): `sides`, a Map a caller gives for a file, holds which one each such
+// track is on, by its place, once it has been read in stereo.
 async function decodeHeard(file, sounds, how = {}) {
-  if (!sounds) return decode(file, how);
+  const { sides = new Map() } = how;
+  const stereo = async (stream, more) => {
+    const x = await decode(file, { ...how, ...more, stream });
+    if (how.channels === 1) return x;
+    const ear = new Sides();
+    await blocks(0, x.length / 2, (a, b) => ear.take(x, 2 * a, 2 * b));
+    const side = sideOf(ear.levels());
+    if (side) {
+      sides.set(stream, side);
+      await blocks(0, x.length / 2, (a, b) => toBoth(x, side, 2 * a, 2 * b));
+    }
+    return x;
+  };
+  // One channel of such a track is one of its two sides, once it is on both.
+  const read = async (stream, more = {}) => {
+    if (how.channels !== 1 || !sides.has(stream)) return stereo(stream, more);
+    const x = await decode(file, { ...how, ...more, stream, channels: 2 });
+    const one = new Float32Array(x.length / 2);
+    await blocks(0, one.length, (a, b) => {
+      toBoth(x, sides.get(stream), 2 * a, 2 * b);
+      for (let i = a; i < b; i++) one[i] = x[2 * i];
+    });
+    return one;
+  };
+  if (!sounds) return read(0);
   const alone = async (one) => {
     try {
-      return await decode(file, { ...how, stream: one.stream });
+      return await read(one.stream);
     } catch (err) {
       if (err.noAudio && one.first) one.empty = !Number.isFinite(one.first.at);
       throw err;
@@ -137,7 +165,7 @@ async function decodeHeard(file, sounds, how = {}) {
     if (one.level === null) continue;
     let x;
     try {
-      x = await decode(file, { ...how, ...on, stream: one.stream, jump: its ? (its.jumps.includes(one) ? PAUSE_MOST : LENGTH_MOST) : null });
+      x = await read(one.stream, { ...on, jump: its ? (its.jumps.includes(one) ? PAUSE_MOST : LENGTH_MOST) : null });
     } catch (err) {
       if (!err.noAudio) throw err;
       Object.assign(one, { empty: !Number.isFinite(one.first.at), level: null });
@@ -165,11 +193,11 @@ async function decodeHeard(file, sounds, how = {}) {
 // The video's own sound on its timeline from `start`, where its picture
 // starts, as { L, R } exactly `n` samples long, and how many seconds of it
 // ran past that and were cut (see pastEnd()); null when it has none.
-// `sounds` are the tracks of it to hear (heardIn()).
-async function ownSound(file, n, start, sounds) {
+// `sounds` are the tracks of it to hear (heardIn()), and `sides` decodeHeard()'s.
+async function ownSound(file, n, start, sounds, sides) {
   let x;
   try {
-    x = await decodeHeard(file, sounds, { rate: RATE, channels: 2, from: start, most: n / RATE + PAST });
+    x = await decodeHeard(file, sounds, { rate: RATE, channels: 2, from: start, most: n / RATE + PAST, sides });
   } catch (err) {
     if (err.noAudio) return null;
     throw err;
@@ -216,4 +244,8 @@ function tracksNotes(sounds, { who, made, open = true }) {
   return notes;
 }
 
-module.exports = { heardIn, decodeHeard, several, ownSound, tracksNotes };
+// The notes on the tracks of it that were brought to both sides (decodeHeard()), `sides`.
+const sidesNotes = (sides, sounds, { who, made }) =>
+  [...sides].sort(([a], [b]) => a - b).map(([stream, side]) => sideWords(side, sounds && sounds.tracks.length > 1 ? `sound track ${stream + 1} of ${who}` : `${who}'s sound`, `${made} it on both.`));
+
+module.exports = { heardIn, decodeHeard, several, ownSound, tracksNotes, sidesNotes };

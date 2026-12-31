@@ -96,10 +96,12 @@ function run(track, args, env) {
   const out = at(`out-${++runs}`);
   const r = cli([track, "--json", "--out", out, ...args], env);
   assert.equal(r.status, 0, r.stderr);
-  const notes = JSON.parse(r.stdout).warnings.filter((note) => /sound (track|stream)/i.test(note));
+  const { warnings } = JSON.parse(r.stdout);
+  const notes = warnings.filter((note) => /sound (track|stream)/i.test(note));
+  const sides = warnings.filter((note) => /\bsides? (alone|of)\b/.test(note));
   const fit = fs.readFileSync(path.join(out, "FIT.md"), "utf8");
-  for (const note of notes) assert.ok(fit.includes(note), note);
-  return { out, notes, video: path.join(out, "video.mp4"), mix: path.join(out, "mix.wav"), fitted: path.join(out, "fitted.wav") };
+  for (const note of [...notes, ...sides]) assert.ok(fit.includes(note), note);
+  return { out, notes, sides, video: path.join(out, "video.mp4"), mix: path.join(out, "mix.wav"), fitted: path.join(out, "fitted.wav") };
 }
 const under = (video, more = [], env) => run(song(), ["--length", "4", "--video", video, "--video-sound", "voice", ...more], env);
 const refused = (args, words, status = 1) => {
@@ -124,6 +126,54 @@ test("two sound tracks a player plays together are both under the video, as loud
   assert.deepEqual(voiced.notes, notes);
   // With its sound left out nothing is read of it, and nothing said.
   assert.deepEqual(run(song(), ["--length", "4", "--video", video, "--video-sound", "drop"]).notes, []);
+});
+
+test("a sound on one side alone is on both in what a run makes of it, and one whose sides take each other away too, the video's own, the voice's and the track's", () => {
+  const tone = "0.25*sin(2*PI*1000*t)";
+  const made = (name, left, right, more = []) => {
+    ffmpeg([...more, "-f", "lavfi", "-i", `aevalsrc=${left}|${right}:s=48000:d=4`, ...(more.length ? ["-c:v", "mpeg4", "-c:a", "aac", "-b:a", "160k"] : ["-c:a", "pcm_s16le"]), at(name)]);
+    return at(name);
+  };
+  const picture = ["-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=4"];
+  const single = (whose, side, file) => `${whose} sound is on the ${side} side alone, as a microphone on one input of an audio interface is recorded. ${file} has it on both.`;
+  const against = (whose, file) => `The two sides of ${whose} sound take each other away, as a cable wired the other way round gives them: on a phone's one speaker nothing of it is heard. ${file} has it on both.`;
+  const same = (file) => assert.ok(Math.abs(db(level(file, VOICE, 0.3, 3.2, 0) / level(file, VOICE, 0.3, 3.2, 1))) < 0.1, file);
+  // An open input hisses, 73 dB under full scale.
+  const left = under(made("left.mp4", tone, "0.0003*(2*random(0)-1)", picture));
+  assert.deepEqual(left.sides, [single("The video's", "left", "video.mp4")]);
+  same(left.video);
+  assert.ok(level(left.video, VOICE) > 0.02);
+  const right = run(song(), ["--length", "4", "--voice", made("right.wav", "0", tone)]);
+  assert.deepEqual(right.sides, [single("The voice file's", "right", "mix.wav")]);
+  same(right.mix);
+  // As loud there as one that was on both to begin with.
+  const plain = run(song(), ["--length", "4", "--voice", made("plain.wav", tone, tone)]);
+  assert.deepEqual(plain.sides, []);
+  assert.ok(Math.abs(db(level(right.mix, VOICE) / level(plain.mix, VOICE))) < 0.2);
+  // A track's beat is heard in one channel of it, where such a one has nothing.
+  const x = new Float32Array(new Uint8Array(spawnSync(FFMPEG, ["-nostdin", "-v", "error", "-i", song(), "-f", "f32le", "-"], { maxBuffer: 1 << 28 }).stdout).buffer).filter((_, i) => i % 2);
+  writeWav(at("against.wav"), { rate: 48000, L: x, R: x.map((v) => -v) });
+  const of = (track) => run(track, ["--length", "4"]);
+  const [turned, song4] = [of(at("against.wav")), of(song())];
+  assert.deepEqual([turned.sides, song4.sides], [[against("the track file's", "fitted.wav")], []]);
+  const [ours, its] = [turned, song4].map(({ out, fitted }) => [JSON.parse(fs.readFileSync(path.join(out, "cues.json"), "utf8")), level(fitted, [6000])]);
+  assert.ok(Math.abs(its[0].bpm - 120) < 1, `${its[0].bpm} BPM`);
+  assert.deepEqual([ours[0].bpm, ours[0].bars], [its[0].bpm, its[0].bars]);
+  assert.ok(Math.abs(db(ours[1] / its[1])) < 0.5, "it is as loud as the same music on both sides");
+  // One with a quieter side stays as it is.
+  const quieter = under(made("quieter.mp4", tone, `0.2*${tone}`, picture));
+  assert.deepEqual(quieter.sides, []);
+  assert.ok(Math.abs(db(level(quieter.video, VOICE, 0.3, 3.2, 0) / level(quieter.video, VOICE, 0.3, 3.2, 1)) - 14) < 0.5);
+});
+
+test("of two sound tracks the one on one side alone is on both, beside the other as it is", () => {
+  const file = at("one-of-two.mp4");
+  ffmpeg(["-i", two("two-first.mp4"), "-f", "lavfi", "-i", "aevalsrc=0|0.25*sin(2*PI*1000*t):s=48000:d=4", "-map", "0:v", "-map", "0:a:0", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", file]);
+  const { video, sides, notes } = under(file, ["--sound-tracks", "1,2"]);
+  both(video);
+  assert.deepEqual(sides, ["Sound track 2 of the video is on the right side alone, as a microphone on one input of an audio interface is recorded. video.mp4 has it on both."]);
+  // A tone of 0.25 on both sides: -12 LUFS a side, 3 more for the two.
+  assert.ok(Math.abs(Number(/and 2 \(stereo, (\S+) LUFS/.exec(notes[0])[1]) + 12) < 1.2, notes[0]);
 });
 
 test("a track that is off, or that stands for another one, is left out, and --sound-tracks takes any of them", () => {
