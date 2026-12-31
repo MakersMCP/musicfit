@@ -14,6 +14,7 @@ const { forgetGiven } = require("./given");
 const { probe, fits, pastEnd, encodeAac, mux, mark, fpsText, PAST } = require("./video");
 const { heardIn, decodeHeard, several, ownSound, tracksNotes, sidesNotes } = require("./sounds");
 const { tracksWords } = require("./tracks");
+const { copiedWords } = require("./players");
 const { RATE: ANALYSIS_RATE } = require("./analyze");
 const { analyzeInThread } = require("./thread");
 const { plan } = require("./plan");
@@ -231,6 +232,8 @@ async function readVideo(track, o) {
   if (!adopted && Math.abs(picture.fps - o.fps) > picture.fps * 0.0005) o.warnings.push(`${quoted(picture.name)} runs at ${fpsText(picture.fps)} fps and --fps is ${fpsText(o.fps)}, so the frames in cues.json are not the video's: leave --fps out, or give --fps ${fpsText(picture.fps)}, to count them as the video does.`);
   if (picture.stands) o.warnings.push(`${picture.name}'s last frame comes at ${picture.stands.at.toFixed(2)} s and stands to its end at ${picture.seconds.toFixed(2)} s, and only the length the file states says so.`);
   // Only the picture and the new sound go into video.mp4.
+  const copied = copiedWords("video.mp4", { codec: picture.picture, ...picture.stored });
+  if (copied) o.warnings.push(copied);
   if (picture.subtitles) o.warnings.push(picture.subtitles === 1 ? `${picture.name} has a subtitle stream, which is not in video.mp4.` : `${picture.name} has ${picture.subtitles} subtitle streams, which are not in video.mp4.`);
 
   // The same sound is never laid in twice: when the video itself is given

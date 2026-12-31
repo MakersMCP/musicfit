@@ -15,6 +15,7 @@ const { READS } = require("../skills/musicfit/scripts/lib/media");
 const { encodeAac, probe } = require("../skills/musicfit/scripts/lib/video");
 const { random, voice, writeWav } = require("./synth");
 const { fixture, dir } = require("./helpers");
+const { copiedWords } = require("../skills/musicfit/scripts/lib/players");
 const { statedEnd } = require("../skills/musicfit/scripts/lib/tracks");
 const { asNine } = require("./fixtures/nine");
 
@@ -128,6 +129,9 @@ function packets(file) {
 // On Windows its lines end in CR LF.
 const said = (file) => spawnSync(FFMPEG, ["-hide_banner", "-nostdin", "-i", file], { encoding: "utf8" }).stderr.replace(/\r\n/g, "\n");
 const cuesOf = (out) => JSON.parse(fs.readFileSync(path.join(out, "cues.json"), "utf8"));
+// What a fit warns of, but the note on the picture: the films here are MPEG-4, which some
+// players do not take.
+const warned = (c) => c.warnings.filter((one) => !one.startsWith("video.mp4's picture is MPEG-4, "));
 
 // The plain fit every --video fit below is held against.
 let plainFit = null;
@@ -185,7 +189,7 @@ test("--video writes video.mp4: the picture packet for packet, the fitted track 
     assert.ok(span.dip >= 0 && span.dip <= 10, JSON.stringify(span));
     assert.ok(Math.abs(gains.under[i] + span.dip) <= 1, `the music is ${gains.under[i].toFixed(1)} dB down under the effect at ${span.from} s, and cues.json says it dips ${span.dip} dB`);
   });
-  assert.deepEqual(c.warnings, []);
+  assert.deepEqual(warned(c), []);
 });
 
 // The music's gain in video.mp4 against fitted.wav, by least squares
@@ -449,7 +453,7 @@ test("an impact on the drop, whose peaks stand 11 dB over its loudness, comes ou
   const gains = musicGains(heard, music, mono(await decode(video)), c.video.spans);
   assert.ok(gains.spread <= 0.25, `the music away from the impact moves ${gains.spread.toFixed(2)} dB`);
   assert.ok(Math.abs(gains.under[0] + span.dip) <= 1, `the music is ${gains.under[0].toFixed(1)} dB down under the impact, and cues.json says it dips ${span.dip} dB`);
-  assert.deepEqual(c.warnings, []);
+  assert.deepEqual(warned(c), []);
   // With --duck 2 the music dips 2 dB at most, which leaves the impact
   // short of 3 dB over it, and a note says so.
   const short = at("boom-keep-duck2");
@@ -521,7 +525,7 @@ test("--video-sound keep with a voice keeps every place, where the voice speaks 
   const whole = await measureFile(path.join(kept.out, "video.mp4"));
   assert.ok(Math.abs(whole.integrated + 14) <= 0.5, `${whole.integrated} LUFS`);
   assert.ok(whole.truePeak <= -1, `true peak ${whole.truePeak} dBTP`);
-  assert.deepEqual(c.warnings, []);
+  assert.deepEqual(warned(c), []);
 });
 
 test("a place keep leaves short with a voice given is named without the advice of a larger --duck, which would deepen the dip under the voice too", () => {
@@ -661,7 +665,7 @@ test("a click in the first 5 ms of a video's own sound, where no music plays yet
   assert.ok(loudness.truePeak <= -1, `true peak ${loudness.truePeak} dBTP`);
   const short = loudness.integrated < -14.5;
   assert.match(fs.readFileSync(path.join(out, "FIT.md"), "utf8"), short ? /, the whole raised toward -14 LUFS but stopped at -14\.\d LUFS/ : /, the whole set to -14 LUFS, measured after the AAC encoding\./);
-  assert.equal(c.warnings.length, short ? 1 : 0, c.warnings.join("\n"));
+  assert.equal(warned(c).length, short ? 1 : 0, c.warnings.join("\n"));
 });
 
 test("a video whose only sounds are short clicks is asked about, keep sets the clicks over the music with fitted.wav as it was, and voice finds no speech in them", async () => {
@@ -1914,6 +1918,37 @@ test("an HEVC picture is tagged hvc1 in video.mp4, so Apple's players take it", 
   assert.equal(run.status, 0, run.stderr);
   assert.match(said(path.join(out, "video.mp4")), /Video: hevc \(Main\) \(hvc1 \//);
   assert.deepEqual(packets(path.join(out, "video.mp4")), packets(hevc));
+});
+
+test("a picture some players do not take in an MP4 is told of, with the command of a copy they take, and one in H.264 is not", () => {
+  const told = {};
+  for (const [name, codec] of [["told", ["-c:v", "mpeg4", "-q:v", "6"]], ["untold", ["-c:v", "libx264", "-pix_fmt", "yuv420p"]]]) {
+    const out = at(`${name}-fit`);
+    const run = cli([fixture("house").file, "--length", "12", "--hit", "8", "--video", film(name, { codec }), "--out", out]);
+    assert.equal(run.status, 0, run.stderr);
+    const md = fs.readFileSync(path.join(out, "FIT.md"), "utf8");
+    told[name] = { note: cuesOf(out).warnings.filter((one) => one.startsWith("video.mp4's picture is ")), said: (/^ {2}Note {4}(video\.mp4's picture is .*)$/m.exec(run.stdout) || [])[1], line: (/`(ffmpeg -i [^`]+)`/.exec(md) || [])[1], over: /to watch and hand over(.*)\.$/m.exec(md)[1], out };
+  }
+  const { note, said: summary, line, over, out } = told.told;
+  assert.deepEqual([note.length, summary, over], [1, note[0], ""]);
+  assert.match(note[0], /^video\.mp4's picture is MPEG-4, copied as it was: Chrome shows no picture\. This makes a copy that plays there: ffmpeg -i video\.mp4 /);
+  assert.ok(note[0].endsWith(line), line);
+  const words = line.match(/"[^"]*"|\S+/g).slice(1).map((one) => one.replace(/^"|"$/g, ""));
+  const copy = spawnSync(FFMPEG, ["-hide_banner", "-nostdin", "-v", "error", ...words], { cwd: out, encoding: "utf8" });
+  assert.equal(copy.status, 0, copy.stderr);
+  assert.match(said(path.join(out, "video-copy.mp4")), /Video: h264 .*yuv420p[\s\S]*Audio: aac/);
+  assert.deepEqual(told.untold, { note: [], said: undefined, line: undefined, over: " as it is", out: told.untold.out });
+});
+
+test("the note on a picture goes by how it is stored: ten bits, HDR and two fields a frame", async () => {
+  const stored = async (name, options) => (await probe(film(name, options))).stored;
+  const hdr = await stored("hdr", { codec: ["-vf", "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc"] });
+  assert.deepEqual(hdr, { pixFmt: "yuv420p10le", transfer: "arib-std-b67", fields: "" });
+  assert.equal(copiedWords("video.mp4", { codec: "vp9", ...hdr }), "video.mp4's picture is VP9 in 10 bits, copied as it was: QuickTime Player and an iPhone's Photos do not open it, and Windows' own player shows no picture.");
+  const tape = await stored("tape", { ext: "mov", codec: ["-vf", "setfield=tff", "-c:v", "mpeg2video", "-q:v", "4", "-flags", "+ilme+ildct"] });
+  assert.deepEqual(tape, { pixFmt: "yuv420p", transfer: "", fields: "tt" });
+  assert.match(copiedWords("video.mp4", { codec: "mpeg2video", ...tape }), / -vf "bwdif=mode=send_frame:deint=all,scale=/);
+  assert.deepEqual(await stored("untold", { codec: ["-c:v", "libx264", "-pix_fmt", "yuv420p"] }), {});
 });
 
 test("the video's own sound is read on its timeline: a sound that starts a second after the picture is a second late in video.mp4 too", async () => {

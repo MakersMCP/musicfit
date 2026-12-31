@@ -145,6 +145,18 @@ async function listed(input) {
   }
 }
 
+// How the picture is stored, by the line ffmpeg gives of the one it copies: { pixFmt,
+// transfer, fields }, as ffprobe calls them. H.264 and HEVC are not asked: nothing is said
+// of those (see players.js).
+async function storedAs(input, codec) {
+  if (/^(?:h264|hevc)$/.test(codec)) return {};
+  const [, line = ""] = /^Output #0[^]*?^ +Stream #0:0[^\n]*?: Video: ([^\n]*)/m.exec(await listed(input)) || [];
+  const [, pixFmt = ""] = /^[^,]*, (\w+)/.exec(line) || [];
+  const [transfer = ""] = /\b(?:smpte2084|arib-std-b67)\b/.exec(line) || [];
+  const [, field] = /\b(top|bottom) (?:coded )?first\b/.exec(line) || [];
+  return { pixFmt, transfer, fields: field ? { top: "tt", bottom: "bb" }[field] : "" };
+}
+
 // How long that says the video is, in seconds, or 0: only where one line gives
 // it, as a tag's key can hold another.
 function lengthIn(text) {
@@ -394,6 +406,7 @@ async function probe(file) {
     fps: constant && span > 0 ? nominal(places / span) : frames / seconds,
     constant,
     picture: picture.codec_id,
+    stored: await storedAs(input, picture.codec_id),
     sounds,
     subtitles: subtitles.length,
     made: MARK.test(comment.trim()),

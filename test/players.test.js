@@ -1,0 +1,125 @@
+"use strict";
+
+// Which players do not take a film, by its file, its codecs and its tag, and the copy that
+// they play (players.js). The table there is what the players answered. The test is the same
+// in every kit that has that file, as the file is: a change to one is a change to all.
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+const LIB = [["skills", require("../package.json").name, "scripts", "lib"], ["src"]].map((at) => path.join(__dirname, "..", ...at, "players.js")).find((file) => fs.existsSync(file));
+const { playersOf, commandOf, copiedWords, COMMAND } = require(LIB);
+
+const MP4 = "mov,mp4,m4a,3gp,3g2,mj2";
+const MKV = "matroska,webm";
+const of = (facts) => playersOf({ name: "film.mp4", format: MP4, codec: "h264", tag: "avc1", pixFmt: "yuv420p", alpha: false, transfer: "bt709", fields: "progressive", sounds: ["aac"], audioTag: "mp4a", channels: 2, ...facts });
+
+test("H.264 in 4:2:0 with 8 bits, with a sound every player takes or none, is a film for all of them", () => {
+  const all = [
+    [{}, "H.264 and AAC in an MP4"],
+    [{ name: "clip.MOV" }, "H.264 and AAC in a MOV"],
+    [{ sounds: [], audioTag: "", channels: 0 }, "H.264 in an MP4"],
+    [{ pixFmt: "yuvj420p" }, "H.264 and AAC in an MP4"],
+    [{ pixFmt: "gray" }, "H.264 and AAC in an MP4"],
+    [{ sounds: ["opus"], audioTag: "Opus" }, "H.264 and Opus in an MP4"],
+    [{ sounds: ["flac"], audioTag: "fLaC" }, "H.264 and FLAC in an MP4"],
+    [{ name: "film.mov", sounds: ["pcm_s16le"], audioTag: "sowt" }, "H.264 and PCM in a MOV"],
+    [{ name: "film.mov", sounds: ["mp3"], audioTag: ".mp3" }, "H.264 and MP3 in a MOV"],
+  ];
+  for (const [facts, what] of all) assert.deepEqual(of(facts), { what, not: [], copy: null, makes: "" }, what);
+});
+
+test("who does not take a film is named by what is in it", () => {
+  const apple = "QuickTime Player, Safari and an iPhone";
+  const photos = "QuickTime Player and an iPhone's Photos";
+  const hevc = "Chrome and Windows' own player show no picture where the computer has no decoder for HEVC";
+  const cases = [
+    [{ pixFmt: "yuv444p" }, "H.264 in 4:4:4 and AAC in an MP4", ["Windows' own player shows no picture"]],
+    [{ pixFmt: "yuv420p10le" }, "H.264 in 10 bits and AAC in an MP4", ["Windows' own player shows no picture"]],
+    [{ pixFmt: "yuv422p10le" }, "H.264 in 4:2:2 with 10 bits and AAC in an MP4", ["Windows' own player shows no picture"]],
+    [{ pixFmt: "gbrp" }, "H.264 in RGB and AAC in an MP4", ["Windows' own player shows no picture"]],
+    [{ codec: "hevc", tag: "hvc1", pixFmt: "yuv420p10le" }, "HEVC and AAC in an MP4", [hevc]],
+    [{ codec: "hevc", tag: "hev1" }, "HEVC and AAC in an MP4", [`${apple} do not open it, for its tag, hev1`, hevc]],
+    [{ codec: "vp9", tag: "vp09" }, "VP9 and AAC in an MP4", [`${photos} do not open it`]],
+    [{ codec: "vp9", tag: "vp09", pixFmt: "yuv420p10le" }, "VP9 in 10 bits and AAC in an MP4", [`${photos} do not open it`, "Windows' own player shows no picture"]],
+    [{ codec: "av1", tag: "av01" }, "AV1 and AAC in an MP4", [`${apple} show a picture only where the device has a decoder for AV1`]],
+    [{ codec: "mpeg4", tag: "mp4v" }, "MPEG-4 and AAC in an MP4", ["Chrome shows no picture"]],
+    [{ codec: "prores", tag: "apcn", name: "film.mov", sounds: ["pcm_s16le"], audioTag: "sowt" }, "ProRes and PCM in a MOV", ["Chrome and Windows' own player show no picture"]],
+    [{ codec: "dvvideo", tag: "dvcp", name: "tape.mov", sounds: ["pcm_s16be"], audioTag: "twos" }, "DV and PCM in a MOV", ["Chrome and Windows' own player show no picture"]],
+    [{ codec: "ffv1", tag: "FFV1" }, "FFV1 and AAC in an MP4", ["most players show no picture"]],
+    [{ codec: "png", tag: "mp4v" }, "PNG and AAC in an MP4", ["most players show no picture"]],
+    [{ codec: "", tag: "" }, "a picture of no known kind and AAC in an MP4", ["most players show no picture"]],
+    [{ sounds: ["mp3"] }, "H.264 and MP3 in an MP4", [`${apple} play it without its sound`]],
+    [{ sounds: ["dts"] }, "H.264 and DTS in an MP4", ["QuickTime Player, browsers and an iPhone play it without its sound"]],
+    [{ sounds: ["ac3"], audioTag: "ac-3" }, "H.264 and AC-3 in an MP4", ["Chrome plays it without its sound"]],
+    [{ sounds: ["alac"], audioTag: "alac" }, "H.264 and ALAC in an MP4", ["Chrome and Windows' own player play it without its sound"]],
+    [{ codec: "mpeg4", tag: "mp4v", sounds: ["mp3"] }, "MPEG-4 and MP3 in an MP4", ["Chrome shows no picture", `${apple} play it without its sound`]],
+    // Whoever does not open the file is not told what else is in it.
+    [{ name: "film.mkv", format: MKV, sounds: ["mp3"], pixFmt: "yuv444p" }, "H.264 in 4:4:4 and MP3 in an MKV", [`${apple} do not open it`]],
+    [{ name: "film.mkv", format: MKV, codec: "vp9", sounds: ["opus"] }, "VP9 and Opus in an MKV", [`${photos} do not open it`]],
+    [{ name: "film.webm", format: MKV, codec: "vp9", sounds: ["opus"] }, "VP9 and Opus in a WebM", [`${photos} do not open it`]],
+    [{ name: "film.ts", format: "mpegts" }, "H.264 and AAC in an MPEG-TS", ["Chrome does not open it"]],
+    // But of HEVC, which the copy keeps.
+    [{ name: "film.mkv", format: MKV, codec: "hevc", tag: "[0][0][0][0]" }, "HEVC and AAC in an MKV", [`${apple} do not open it`, hevc]],
+    [{ name: "film.avi", format: "avi", sounds: ["mp3"] }, "H.264 and MP3 in an AVI", ["QuickTime Player, browsers and an iPhone do not open it"]],
+    [{ name: "film.avi", format: "avi", codec: "mjpeg", sounds: ["pcm_s16le"] }, "motion JPEG and PCM in an AVI", ["Chrome does not open it"]],
+    [{ name: "film.mxf", format: "mxf", codec: "mpeg2video", sounds: ["pcm_s16le"] }, "MPEG-2 and PCM in a file of another kind", ["many players do not open it"]],
+  ];
+  for (const [facts, what, not] of cases) {
+    const found = of(facts);
+    assert.deepEqual([found.what, found.not], [what, not], what);
+    assert.ok(found.copy, what);
+    const kept = facts.codec === "hevc" && facts.tag !== "hvc1";
+    assert.equal(found.makes, kept ? `a copy ${apple} open` : "a copy that plays there", what);
+  }
+});
+
+test("a copy keeps what the players take, and none is named where H.264 would spoil the picture", () => {
+  const made = (facts) => (of(facts).copy || ["none"]).join(" ").replace(/ ?-movflags \+faststart$/, "");
+  const again = "-vf scale=trunc(iw/2)*2:trunc(ih/2)*2 -c:v libx264 -crf 18 -pix_fmt yuv420p";
+  const aac = "-c:a aac -aac_coder twoloop -b:a 192k";
+  assert.equal(made({ codec: "hevc", tag: "hev1" }), "-c:v copy -tag:v hvc1 -c:a copy");
+  assert.equal(made({ codec: "hevc", tag: "[0][0][0][0]", name: "a.mkv", format: MKV, transfer: "arib-std-b67" }), "-c:v copy -tag:v hvc1 -c:a copy");
+  assert.equal(made({ codec: "hevc", tag: "hvc1" }), `${again} -c:a copy`);
+  assert.equal(made({ sounds: ["mp3"] }), `-c:v copy ${aac}`);
+  assert.equal(made({ sounds: ["ac3"], channels: 6 }), `-c:v copy ${aac} -ac 2`);
+  assert.equal(made({ name: "a.mkv", format: MKV }), "-c:v copy -c:a copy");
+  assert.equal(made({ codec: "vp9", sounds: [] }), again);
+  assert.equal(made({ codec: "mpeg2video", fields: "tt" }), `-vf bwdif=mode=send_frame:deint=all,${again.slice(4)} -c:a copy`);
+  assert.equal(made({ name: "tape.mov", codec: "dvvideo", tag: "dvcp", fields: "unknown", sounds: ["pcm_s16be"] }), `-vf bwdif=mode=send_frame:deint=interlaced,${again.slice(4)} ${aac}`);
+  // Every sound of several, and of those with one ffmpeg does not know, the first it does.
+  assert.equal(made({ codec: "mpeg4", sounds: ["aac", "aac"] }), `-map 0:V:0 -map 0:a ${again} -c:a copy`);
+  assert.equal(made({ codec: "mpeg4", sounds: ["aac", "mp3"] }), `-map 0:V:0 -map 0:a ${again} ${aac}`);
+  assert.equal(made({ codec: "hevc", tag: "hev1", sounds: ["aac", ""] }), "-map 0:V:0 -map 0:a:0 -c:v copy -tag:v hvc1 -c:a copy");
+  assert.equal(made({ codec: "mpeg4", sounds: [""] }), "none");
+  for (const facts of [{ codec: "hevc", tag: "hvc1", transfer: "smpte2084" }, { codec: "vp9", transfer: "arib-std-b67" }, { codec: "prores", pixFmt: "yuva444p10le" }, { codec: "png", pixFmt: "rgba" }, { name: "a.webm", format: MKV, codec: "vp9", alpha: true }]) assert.equal(made(facts), "none");
+});
+
+test("the command names the film where a shell would act on nothing in its name, and else calls it film", () => {
+  const line = (name) => commandOf(name, ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:a", "copy"]);
+  const rest = '-vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:a copy';
+  assert.equal(line("video.mp4"), `ffmpeg -i video.mp4 ${rest} video-copy.mp4`);
+  assert.equal(line("Take_2.final.webm"), `ffmpeg -i Take_2.final.webm ${rest} Take_2.final-copy.mp4`);
+  for (const [name, called] of [["my film.mkv", "film.mkv"], ["$(id).mov", "film.mov"], ["-y.mp4", "film.mp4"], ["a;b.MOV", "film.MOV"], ["\u00e7ekim", "film"], ["a b.a longer one", "film"]]) assert.equal(line(name), `ffmpeg -i ${called} ${rest} film-copy.mp4`, name);
+});
+
+test("a kit tells of a picture it copied into its MP4 where players do not take it, and of no H.264 or HEVC", () => {
+  for (const codec of ["h264", "hevc"]) assert.equal(copiedWords("video.mp4", { codec, pixFmt: "yuv420p10le" }), "");
+  const command = 'ffmpeg -i video.mp4 -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a copy -movflags +faststart video-copy.mp4';
+  assert.equal(copiedWords("video.mp4", { codec: "vp9" }), `video.mp4's picture is VP9, copied as it was: QuickTime Player and an iPhone's Photos do not open it. This makes a copy that plays there: ${command}`);
+  assert.equal(copiedWords("video.mp4", { codec: "vp9", pixFmt: "yuv420p10le" }), `video.mp4's picture is VP9 in 10 bits, copied as it was: QuickTime Player and an iPhone's Photos do not open it, and Windows' own player shows no picture. This makes a copy that plays there: ${command}`);
+  assert.equal(copiedWords("mix.mp4", { codec: "mpeg4" }), `mix.mp4's picture is MPEG-4, copied as it was: Chrome shows no picture. This makes a copy that plays there: ${command.replaceAll("video", "mix")}`);
+  assert.equal(copiedWords("video.mp4", { codec: "av1", transfer: "smpte2084" }), "video.mp4's picture is AV1, copied as it was: QuickTime Player, Safari and an iPhone show a picture only where the device has a decoder for AV1.");
+  assert.match(copiedWords("video.mp4", { codec: "png" }), /^video\.mp4's picture is PNG, copied as it was: most players show no picture\. This makes/);
+  // A report sets the command apart, and never one that holds what would end a line of code.
+  for (const picture of [{ codec: "vp9" }, { codec: "dvvideo" }, { codec: "mpeg2video", fields: "tt" }]) {
+    const words = copiedWords("video.mp4", picture);
+    const [said, line, rest] = words.split(COMMAND);
+    assert.deepEqual([said + line, rest], [words, ""]);
+    assert.match(said, /This makes a copy that plays there: $/);
+    assert.match(line, /^ffmpeg -i video\.mp4 .* video-copy\.mp4$/);
+  }
+  for (const other of ["ffmpeg -i `id`.mp4 out.mp4", "ffmpeg -i a.mp4 b.mp4\n# A heading", "No command"]) assert.deepEqual(other.split(COMMAND), [other]);
+});
