@@ -1,0 +1,8 @@
+- insert:
+    - id: musicfit
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: musicfit
+        includeDefaultRoots: false
+        customSkillDirs:
+          - !!js process.getBuiltinModule('node:module').createRequire(baseUrl + 'package.json').resolve('musicfit/package.json').replace(/package\.json$/, 'skills')

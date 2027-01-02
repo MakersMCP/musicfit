@@ -149,6 +149,18 @@ copilot plugin marketplace add MakersMCP/musicfit
 copilot plugin install musicfit@musicfit
 ```
 
+In Pi it is one package:
+
+```bash
+pi install npm:musicfit
+```
+
+In DeepSeek Harness it is a plugin of a profile, here of `web`:
+
+```bash
+dsh plugin --profile web add musicfit
+```
+
 Then ask as usual:
 
 > Fit track.mp3 to my 30 second launch video, with the drop on the logo at 24 seconds

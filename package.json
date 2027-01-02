@@ -16,6 +16,7 @@
   "main": "skills/musicfit/scripts/lib/fit.js",
   "files": [
     "skills",
+    "cordis.patch.yml",
     "README.md",
     "LICENSE"
   ],
@@ -37,6 +38,21 @@
     "agent-skills",
     "claude-code",
     "codex",
-    "cursor"
-  ]
+    "cursor",
+    "pi-package",
+    "tanstack-intent",
+    "dsh-plugin",
+    "deepseek-harness"
+  ],
+  "pi": {
+    "skills": [
+      "./skills"
+    ],
+    "image": "https://raw.githubusercontent.com/MakersMCP/musicfit/main/.github/assets/seams.png"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
 }
